@@ -50,6 +50,8 @@ class BudgetComparisonSummary:
     unlinked_refund_total: float
     unlinked_reimbursement_total: float
     linked_offset_total: float
+    linked_refund_reimbursement_offset_total: float
+    linked_savings_funding_total: float
     reimbursements_total: float
 
     @property
@@ -159,14 +161,9 @@ def build_budget_comparison(
     )
     total_spent = sum(actual[cat] for cat in COMPARISON_CATEGORIES)
 
-    (
-        unlinked_refund_total,
-        unlinked_reimbursement_total,
-        linked_offset_total,
-        reimbursements_total,
-    ) = compute_offset_totals(transaction_list, links)
+    offsets = compute_offset_totals(transaction_list, links)
 
-    unlinked_offset_total = unlinked_refund_total + unlinked_reimbursement_total
+    unlinked_offset_total = offsets.unlinked_refund_total + offsets.unlinked_reimbursement_total
     total_budgeted_display = total_budgeted + unlinked_offset_total
 
     return BudgetComparisonSummary(
@@ -174,8 +171,10 @@ def build_budget_comparison(
         total_budgeted=total_budgeted_display,
         total_spent=total_spent,
         remaining=total_budgeted_display - total_spent,
-        unlinked_refund_total=unlinked_refund_total,
-        unlinked_reimbursement_total=unlinked_reimbursement_total,
-        linked_offset_total=linked_offset_total,
-        reimbursements_total=reimbursements_total,
+        unlinked_refund_total=offsets.unlinked_refund_total,
+        unlinked_reimbursement_total=offsets.unlinked_reimbursement_total,
+        linked_offset_total=offsets.linked_offset_total,
+        linked_refund_reimbursement_offset_total=offsets.linked_refund_reimbursement_offset_total,
+        linked_savings_funding_total=offsets.linked_savings_funding_total,
+        reimbursements_total=offsets.reimbursements_total,
     )

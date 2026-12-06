@@ -1009,6 +1009,7 @@ export default function BankTransactions() {
                 }}
                 deletingId={deletingId}
                 onTransactionUpdated={refreshSelectedTransaction}
+                primaryAccountId={accounts.find((a) => a.is_primary)?.id ?? null}
             />
 
             <PaperDialog

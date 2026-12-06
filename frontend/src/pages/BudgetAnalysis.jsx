@@ -315,17 +315,26 @@ export default function BudgetAnalysis() {
         const loadedDebitIds = new Set(
             txns.filter(t => t.transaction_type === 'DEBIT').map(t => t.id)
         )
-        let linkedOffsetTotal = 0
+        let linkedRefundReimbursementOffsetTotal = 0
+        let linkedSavingsFundingTotal = 0
+
+        const addLinkedAmount = (amount, creditCategory) => {
+            if (creditCategory === 'transfers') {
+                linkedSavingsFundingTotal += amount
+            } else {
+                linkedRefundReimbursementOffsetTotal += amount
+            }
+        }
 
         txns.forEach(txn => {
             txn.linked_credits?.forEach(link => {
                 allocatedByCreditId[link.transaction_id] =
                     (allocatedByCreditId[link.transaction_id] || 0) + link.link_amount
-                linkedOffsetTotal += link.link_amount
+                addLinkedAmount(link.link_amount, link.category)
             })
             txn.linked_debits?.forEach(link => {
                 if (!loadedDebitIds.has(link.transaction_id)) {
-                    linkedOffsetTotal += link.link_amount
+                    addLinkedAmount(link.link_amount, txn.category)
                 }
             })
         })
@@ -360,7 +369,9 @@ export default function BudgetAnalysis() {
             unlinkedRefundTotal,
             unlinkedReimbursementTotal,
             unlinkedOffsetTotal: unlinkedRefundTotal + unlinkedReimbursementTotal,
-            linkedOffsetTotal,
+            linkedOffsetTotal: linkedRefundReimbursementOffsetTotal + linkedSavingsFundingTotal,
+            linkedRefundReimbursementOffsetTotal,
+            linkedSavingsFundingTotal,
             reimbursementsTotal,
         }
     }
@@ -408,6 +419,8 @@ export default function BudgetAnalysis() {
     const {
         unlinkedOffsetTotal,
         linkedOffsetTotal,
+        linkedRefundReimbursementOffsetTotal,
+        linkedSavingsFundingTotal,
         reimbursementsTotal,
     } = computeOffsetTotals(transactions)
 
@@ -625,10 +638,27 @@ export default function BudgetAnalysis() {
                         label="Total spent"
                         value={formatCurrency(totalSpent)}
                         hint={
-                            linkedOffsetTotal > 0 ? (
+                            linkedRefundReimbursementOffsetTotal > 0 || linkedSavingsFundingTotal > 0 ? (
                                 <>
-                                    <BlurredValue>{formatCurrency(linkedOffsetTotal)}</BlurredValue>
-                                    {' '}offset by linked refunds/reimbursements
+                                    {linkedRefundReimbursementOffsetTotal > 0 && (
+                                        <>
+                                            <BlurredValue>
+                                                {formatCurrency(linkedRefundReimbursementOffsetTotal)}
+                                            </BlurredValue>
+                                            {' '}offset by linked refunds/reimbursements
+                                        </>
+                                    )}
+                                    {linkedRefundReimbursementOffsetTotal > 0 && linkedSavingsFundingTotal > 0
+                                        ? ' · '
+                                        : null}
+                                    {linkedSavingsFundingTotal > 0 && (
+                                        <>
+                                            <BlurredValue>
+                                                {formatCurrency(linkedSavingsFundingTotal)}
+                                            </BlurredValue>
+                                            {' '}funded from savings
+                                        </>
+                                    )}
                                 </>
                             ) : spendOfBudgetPct != null ? (
                                 `${formatPercent(spendOfBudgetPct, { minimumFractionDigits: 0, maximumFractionDigits: 0 })} of budget`

@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from . import models
-from .transaction_categories import OFFSET_CATEGORIES
+from .transaction_link_eligibility import credit_may_link_to_debit
 from .transaction_links import (
     _linked_amount_by_credit_id,
     _linked_credit_amounts_by_debit_id,
@@ -33,9 +33,20 @@ def find_link_candidates(db: Session, user_id: int, credit_id: int) -> list[dict
         raise HTTPException(status_code=404, detail="Transaction not found")
     if credit.transaction_type != "CREDIT":
         raise HTTPException(status_code=400, detail="Only CREDIT transactions can be linked as offsets")
-    if credit.category not in OFFSET_CATEGORIES:
+    account = None
+    if getattr(credit, "account_id", None):
+        account = (
+            db.query(models.InvestecAccount)
+            .filter(
+                models.InvestecAccount.id == getattr(credit, "account_id"),
+                models.InvestecAccount.user_id == user_id,
+            )
+            .first()
+        )
+    if not credit_may_link_to_debit(credit, account):
         raise HTTPException(
-            status_code=400, detail="Only refund or reimbursements credits can be linked to a debit"
+            status_code=400,
+            detail="Only refund, reimbursements, or eligible savings-funded transfer credits can be linked to a debit",
         )
 
     links = load_user_transaction_links(db, user_id)

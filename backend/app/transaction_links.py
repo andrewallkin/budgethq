@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from . import models
 from .transaction_categories import OFFSET_CATEGORIES
+from .transaction_link_eligibility import validate_linkable_credit
 
 
 @dataclass
@@ -83,17 +84,42 @@ def linked_credit_totals_by_debit_category(
     return totals
 
 
+@dataclass
+class OffsetTotals:
+    unlinked_refund_total: float
+    unlinked_reimbursement_total: float
+    linked_refund_reimbursement_offset_total: float
+    linked_savings_funding_total: float
+    reimbursements_total: float
+
+    @property
+    def linked_offset_total(self) -> float:
+        return self.linked_refund_reimbursement_offset_total + self.linked_savings_funding_total
+
+
+def _linked_offset_breakdown(links: Iterable[models.TransactionLink]) -> tuple[float, float]:
+    refund_reimb = 0.0
+    savings_funding = 0.0
+    for link in links:
+        credit = getattr(link, "credit_transaction", None)
+        category = credit.category if credit is not None else None
+        if category == "transfers":
+            savings_funding += link.amount
+        else:
+            refund_reimb += link.amount
+    return refund_reimb, savings_funding
+
+
 def compute_offset_totals(
     transactions: Iterable,
     links: Iterable[models.TransactionLink],
-) -> tuple[float, float, float, float]:
+) -> OffsetTotals:
     """
-    Return (unlinked_refund_total, unlinked_reimbursement_total, linked_offset_total, reimbursements_total).
-
-    reimbursements_total is all reimbursement credits regardless of link status (for footnotes).
+    Headroom boost applies only to unlinked refund and reimbursement credits.
+    Linked savings-funded transfers offset spend but never add budget headroom.
     """
     allocated_by_credit = _linked_amount_by_credit_id(links)
-    linked_offset_total = sum(link.amount for link in links)
+    linked_refund_reimb, linked_savings = _linked_offset_breakdown(links)
 
     unlinked_refund_total = 0.0
     unlinked_reimbursement_total = 0.0
@@ -113,7 +139,13 @@ def compute_offset_totals(
         elif txn.category == "reimbursements":
             unlinked_reimbursement_total += unallocated
 
-    return unlinked_refund_total, unlinked_reimbursement_total, linked_offset_total, reimbursements_total
+    return OffsetTotals(
+        unlinked_refund_total=unlinked_refund_total,
+        unlinked_reimbursement_total=unlinked_reimbursement_total,
+        linked_refund_reimbursement_offset_total=linked_refund_reimb,
+        linked_savings_funding_total=linked_savings,
+        reimbursements_total=reimbursements_total,
+    )
 
 
 def apply_linked_offsets_to_spending(
@@ -158,16 +190,6 @@ def resolve_link_amount(
     return link_amount
 
 
-def _validate_offset_credit(credit: models.BankTransaction) -> None:
-    if credit.transaction_type != "CREDIT":
-        raise HTTPException(status_code=400, detail="Linked transaction must be a CREDIT")
-    if credit.category not in OFFSET_CATEGORIES:
-        raise HTTPException(
-            status_code=400,
-            detail="Only refund or reimbursements credits can be linked to a debit",
-        )
-
-
 def _validate_debit(debit: models.BankTransaction) -> None:
     if debit.transaction_type != "DEBIT":
         raise HTTPException(status_code=400, detail="Target transaction must be a DEBIT")
@@ -197,7 +219,7 @@ def create_transaction_link(
     debit = _get_owned_transaction(db, user_id, debit_transaction_id)
     credit = _get_owned_transaction(db, user_id, credit_transaction_id)
     _validate_debit(debit)
-    _validate_offset_credit(credit)
+    validate_linkable_credit(db, user_id, credit)
 
     existing_credit_links = (
         db.query(models.TransactionLink)

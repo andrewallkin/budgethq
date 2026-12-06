@@ -24,15 +24,27 @@ class SimpleTxn:
 
 
 class SimpleLink:
-    def __init__(self, debit_id, credit_id, amount, debit_category="travel_accommodation"):
+    def __init__(
+        self,
+        debit_id,
+        credit_id,
+        amount,
+        debit_category="travel_accommodation",
+        credit_category="reimbursements",
+    ):
         self.debit_transaction_id = debit_id
         self.credit_transaction_id = credit_id
         self.amount = amount
         self._debit_category = debit_category
+        self._credit_category = credit_category
 
     @property
     def debit_transaction(self):
         return SimpleTxn(self._debit_category, "DEBIT", 12000.0, self.debit_transaction_id)
+
+    @property
+    def credit_transaction(self):
+        return SimpleTxn(self._credit_category, "CREDIT", self.amount, self.credit_transaction_id)
 
 
 class TestCategoryLabel:
@@ -180,6 +192,8 @@ class TestBuildTransactionsPdf:
                 unlinked_refund_total=0.0,
                 unlinked_reimbursement_total=0.0,
                 linked_offset_total=0.0,
+                linked_refund_reimbursement_offset_total=0.0,
+                linked_savings_funding_total=0.0,
                 reimbursements_total=0.0,
             ),
         )
@@ -200,6 +214,8 @@ class TestBuildTransactionsPdf:
                 unlinked_refund_total=500.0,
                 unlinked_reimbursement_total=0.0,
                 linked_offset_total=10000.0,
+                linked_refund_reimbursement_offset_total=10000.0,
+                linked_savings_funding_total=0.0,
                 reimbursements_total=10000.0,
             ),
         )
@@ -252,9 +268,9 @@ class TestComputeOffsetTotals:
             SimpleTxn("refund", "CREDIT", 500.0, 1),
             SimpleTxn("shopping_clothing", "DEBIT", 2000.0, 2),
         ]
-        unlinked_refund, unlinked_reimb, linked, reimbursements = compute_offset_totals(txns, [])
-        assert unlinked_refund == 500.0
-        assert linked == 0.0
+        offsets = compute_offset_totals(txns, [])
+        assert offsets.unlinked_refund_total == 500.0
+        assert offsets.linked_offset_total == 0.0
 
     def test_linked_credits_excluded_from_envelope_boost(self):
         txns = [
@@ -262,10 +278,10 @@ class TestComputeOffsetTotals:
             SimpleTxn("reimbursements", "CREDIT", 2000.0, 2),
         ]
         links = [SimpleLink(1, 2, 2000.0)]
-        unlinked_refund, unlinked_reimb, linked, reimbursements = compute_offset_totals(txns, links)
-        assert unlinked_reimb == 0.0
-        assert linked == 2000.0
-        assert reimbursements == 2000.0
+        offsets = compute_offset_totals(txns, links)
+        assert offsets.unlinked_reimbursement_total == 0.0
+        assert offsets.linked_offset_total == 2000.0
+        assert offsets.reimbursements_total == 2000.0
 
     def test_partial_link_leaves_remainder_as_unlinked_refund(self):
         txns = [
@@ -273,11 +289,31 @@ class TestComputeOffsetTotals:
             SimpleTxn("refund", "CREDIT", 400.0, 2),
         ]
         links = [SimpleLink(1, 2, 200.0, "dining_takeaways")]
-        unlinked_refund, unlinked_reimb, linked, reimbursements = compute_offset_totals(txns, links)
-        assert unlinked_refund == 200.0
-        assert unlinked_reimb == 0.0
-        assert linked == 200.0
-        assert reimbursements == 0.0
+        offsets = compute_offset_totals(txns, links)
+        assert offsets.unlinked_refund_total == 200.0
+        assert offsets.unlinked_reimbursement_total == 0.0
+        assert offsets.linked_offset_total == 200.0
+        assert offsets.reimbursements_total == 0.0
+
+    def test_unlinked_transfer_does_not_boost_envelope(self):
+        txns = [
+            SimpleTxn("transfers", "CREDIT", 4028.74, 1),
+            SimpleTxn("entertainment", "DEBIT", 5000.0, 2),
+        ]
+        offsets = compute_offset_totals(txns, [])
+        assert offsets.unlinked_refund_total == 0.0
+        assert offsets.unlinked_reimbursement_total == 0.0
+
+    def test_linked_savings_transfer_tracked_separately(self):
+        txns = [
+            SimpleTxn("entertainment", "DEBIT", 5000.0, 1),
+            SimpleTxn("transfers", "CREDIT", 4028.74, 2),
+        ]
+        links = [SimpleLink(1, 2, 4028.74, debit_category="entertainment", credit_category="transfers")]
+        offsets = compute_offset_totals(txns, links)
+        assert offsets.linked_savings_funding_total == 4028.74
+        assert offsets.linked_refund_reimbursement_offset_total == 0.0
+        assert offsets.linked_offset_total == 4028.74
 
     def test_split_refund_across_expenses_only_linked_slices_reduce_categories(self):
         """Docs example (R800 on dinner, R400 refund with R200 linked) plus a second link.
@@ -299,8 +335,8 @@ class TestComputeOffsetTotals:
         assert spending["dining_takeaways"] == 1000.0
         assert spending["groceries"] == 0.0
 
-        unlinked_refund, unlinked_reimb, linked, reimbursements = compute_offset_totals(txns, links)
-        assert unlinked_refund == 120.0
-        assert unlinked_reimb == 0.0
-        assert linked == 1080.0
-        assert reimbursements == 0.0
+        offsets = compute_offset_totals(txns, links)
+        assert offsets.unlinked_refund_total == 120.0
+        assert offsets.unlinked_reimbursement_total == 0.0
+        assert offsets.linked_offset_total == 1080.0
+        assert offsets.reimbursements_total == 0.0

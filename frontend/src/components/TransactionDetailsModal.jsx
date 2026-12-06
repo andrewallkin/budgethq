@@ -4,7 +4,8 @@ import { Trash2, Link2, Unlink } from 'lucide-react'
 import BlurredValue from './BlurredValue'
 import { formatCurrency, formatDateSafe } from '../utils/numberFormatting'
 import TransactionLinkPicker from './TransactionLinkPicker'
-import { CATEGORY_LABELS, OFFSET_CATEGORIES } from '../utils/transactionCategories'
+import { CATEGORY_LABELS } from '../utils/transactionCategories'
+import { creditMayLinkToDebit } from '../utils/transactionLinkEligibility'
 import {
     PaperDialog,
     paperBtnDanger,
@@ -32,6 +33,7 @@ export default function TransactionDetailsModal({
     onDelete,
     deletingId,
     onTransactionUpdated,
+    primaryAccountId = null,
 }) {
     const [showLinkPicker, setShowLinkPicker] = useState(false)
     const [unlinkingId, setUnlinkingId] = useState(null)
@@ -48,7 +50,7 @@ export default function TransactionDetailsModal({
             : Math.abs(transaction.amount)
     const canLink =
         (isDebit && openAmount > 0.009) ||
-        (isCredit && OFFSET_CATEGORIES.includes(transaction.category) && openAmount > 0.009)
+        (isCredit && creditMayLinkToDebit(transaction, primaryAccountId) && openAmount > 0.009)
 
     const confidenceTone =
         confidence == null
@@ -133,7 +135,11 @@ export default function TransactionDetailsModal({
                         )}
                         {isCredit && transaction.linked_debits?.length > 0 && openAmount > 0.009 && (
                             <p className="mt-1 text-xs text-[var(--paper-muted)]">
-                                {transaction.category === 'reimbursements' ? 'Still unlinked' : 'Unlinked refund'}
+                                {transaction.category === 'transfers'
+                                    ? 'Still unlinked'
+                                    : transaction.category === 'reimbursements'
+                                      ? 'Still unlinked'
+                                      : 'Unlinked refund'}
                                 : <BlurredValue>{formatCurrency(openAmount)}</BlurredValue>
                             </p>
                         )}
@@ -249,6 +255,7 @@ export default function TransactionDetailsModal({
                 onClose={() => setShowLinkPicker(false)}
                 sourceTransaction={transaction}
                 onLinked={handleLinked}
+                primaryAccountId={primaryAccountId}
             />
         </>
     )

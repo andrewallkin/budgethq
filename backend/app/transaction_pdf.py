@@ -132,10 +132,17 @@ def _build_budget_comparison_section(
                 section_style,
             )
         )
-    if budget_summary.linked_offset_total > 0:
+    if budget_summary.linked_refund_reimbursement_offset_total > 0:
         elements.append(
             Paragraph(
-                f"{_format_currency(budget_summary.linked_offset_total)} of spend offset by linked refunds/reimbursements.",
+                f"{_format_currency(budget_summary.linked_refund_reimbursement_offset_total)} of spend offset by linked refunds/reimbursements.",
+                section_style,
+            )
+        )
+    if budget_summary.linked_savings_funding_total > 0:
+        elements.append(
+            Paragraph(
+                f"{_format_currency(budget_summary.linked_savings_funding_total)} of spend funded from savings (linked transfers).",
                 section_style,
             )
         )
