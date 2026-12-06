@@ -4,9 +4,16 @@ import { Search } from 'lucide-react'
 import BlurredValue from './BlurredValue'
 import { formatCurrency, formatDateSafe } from '../utils/numberFormatting'
 import { CATEGORY_LABELS } from '../utils/transactionCategories'
+import { creditMayLinkToDebit } from '../utils/transactionLinkEligibility'
 import { PaperDialog, paperEyebrow, paperField, paperMoney, paperMoneyTone } from './appUi'
 
-export default function TransactionLinkPicker({ isOpen, onClose, sourceTransaction, onLinked }) {
+export default function TransactionLinkPicker({
+    isOpen,
+    onClose,
+    sourceTransaction,
+    onLinked,
+    primaryAccountId = null,
+}) {
     const [candidates, setCandidates] = useState([])
     const [loading, setLoading] = useState(false)
     const [linkingId, setLinkingId] = useState(null)
@@ -50,7 +57,7 @@ export default function TransactionLinkPicker({ isOpen, onClose, sourceTransacti
                 if (txn.id === sourceTransaction.id) return false
                 if (openAmount(txn) <= 0.009) return false
                 if (isDebit) {
-                    return ['refund', 'reimbursements'].includes(txn.category)
+                    return creditMayLinkToDebit(txn, primaryAccountId)
                 }
                 return txn.transaction_type === 'DEBIT'
             })
@@ -92,7 +99,7 @@ export default function TransactionLinkPicker({ isOpen, onClose, sourceTransacti
             title={isDebit ? 'Link credit' : 'Link to expense'}
             description={
                 isDebit
-                    ? 'Choose a refund or reimbursement. Only the amount that fits this expense is linked.'
+                    ? 'Choose a refund, reimbursement, or savings-funded transfer. Only the amount that fits this expense is linked.'
                     : 'Choose an expense. Only the amount that fits is linked. The rest stays unlinked.'
             }
             maxWidth="max-w-lg"

@@ -193,6 +193,8 @@ async def get_external_budget_comparison(
         "unlinked_refund_total": 0.0,
         "unlinked_reimbursement_total": 0.0,
         "linked_offset_total": 0.0,
+        "linked_refund_reimbursement_offset_total": 0.0,
+        "linked_savings_funding_total": 0.0,
     }
     totals = zeros if summary is None else {
         "budgeted": summary.total_budgeted,
@@ -203,6 +205,8 @@ async def get_external_budget_comparison(
         "unlinked_refund_total": summary.unlinked_refund_total,
         "unlinked_reimbursement_total": summary.unlinked_reimbursement_total,
         "linked_offset_total": summary.linked_offset_total,
+        "linked_refund_reimbursement_offset_total": summary.linked_refund_reimbursement_offset_total,
+        "linked_savings_funding_total": summary.linked_savings_funding_total,
     }
     return {
         "period": {

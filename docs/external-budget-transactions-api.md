@@ -275,7 +275,9 @@ curl -s "https://budgethq.andrewallkin.com/api/external/budget/comparison?period
   "refunds": {
     "unlinked_refund_total": 500.0,
     "unlinked_reimbursement_total": 0.0,
-    "linked_offset_total": 320.0
+    "linked_offset_total": 320.0,
+    "linked_refund_reimbursement_offset_total": 320.0,
+    "linked_savings_funding_total": 0.0
   }
 }
 ```
@@ -289,7 +291,7 @@ curl -s "https://budgethq.andrewallkin.com/api/external/budget/comparison?period
 | `rows[].category_key` | Category slug |
 | `rows[].label` | Display label |
 | `rows[].budgeted` | Budgeted amount for the category |
-| `rows[].actual` | Actual debit spending, **net of linked refund/reimbursement offsets** |
+| `rows[].actual` | Actual debit spending, **net of all linked offsets** (refunds, reimbursements, and linked savings-funded transfers) |
 | `rows[].remaining` | `budgeted − actual` (negative = over budget) |
 | `totals.budgeted` | Total budgeted, **boosted by still-unlinked refund/reimbursement credits** |
 | `totals.spent` | Total actual spending |
@@ -297,12 +299,14 @@ curl -s "https://budgethq.andrewallkin.com/api/external/budget/comparison?period
 | `refunds.unlinked_refund_total` | Refund credits with no (or partial) links — still available as budget headroom |
 | `refunds.unlinked_reimbursement_total` | Same for `reimbursements` credits |
 | `refunds.linked_offset_total` | Total already linked back to expenses |
+| `refunds.linked_refund_reimbursement_offset_total` | Linked amounts from `refund` / `reimbursements` credits |
+| `refunds.linked_savings_funding_total` | Linked amounts from eligible savings-funded `transfers` credits on your primary spending account |
 
 ### Notes
 
 - Rows appear only for categories with a budget or actual spending in the period; a zero-everything category is omitted.
 - Hidden transactions never count toward `actual`.
-- `totals.budgeted` includes unlinked refund/reimbursement credits as extra headroom — that is how the UI behaves, so comparisons stay consistent.
+- `totals.budgeted` includes unlinked refund/reimbursement credits as extra headroom — that is how the UI behaves, so comparisons stay consistent. Unlinked transfer credits never add headroom.
 - No budget configured → empty `rows` and zeroed `totals`/`refunds` (not an error).
 
 ---
@@ -577,7 +581,7 @@ The updated transaction payload.
 
 ## `POST /transaction-links`
 
-Link a refund/reimbursement credit to the debit expense it offsets (full-access key). Partial and split links are allowed: one credit can offset several debits, and a debit can absorb several credits.
+Link a refund, reimbursement, or eligible savings-funded transfer credit to the debit expense it offsets (full-access key). Partial and split links are allowed: one credit can offset several debits, and a debit can absorb several credits.
 
 ### Request
 
@@ -593,7 +597,7 @@ curl -s -X POST "https://budgethq.andrewallkin.com/api/external/transaction-link
 | Field | Required | Description |
 |-------|----------|-------------|
 | `debit_transaction_id` | Yes | The expense being offset (must be a `DEBIT`) |
-| `credit_transaction_id` | Yes | The refund/reimbursement (must be a `CREDIT` categorised `refund` or `reimbursements`) |
+| `credit_transaction_id` | Yes | The offset credit: `refund`, `reimbursements`, or an eligible `transfers` credit on your primary spending account (routine monthly funding and VF extra repayments are rejected) |
 | `amount` | No | Link amount. Defaults to whatever still fits on both sides: `min(credit remaining, debit remaining)` |
 
 ### Response

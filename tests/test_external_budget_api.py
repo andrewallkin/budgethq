@@ -127,6 +127,8 @@ class TestBudgetComparison:
             unlinked_refund_total = 500.0
             unlinked_reimbursement_total = 0.0
             linked_offset_total = 320.0
+            linked_refund_reimbursement_offset_total = 320.0
+            linked_savings_funding_total = 0.0
 
         db = MagicMock()
         db.query.side_effect = [budget_query]
