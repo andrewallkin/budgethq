@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import datetime, timezone
@@ -19,7 +20,7 @@ from ..investec_movement import (
     settle,
 )
 from ..investec_movement_text import render_bubble
-from ..investec_service import InvestecService
+from ..investec_service import InvestecService, _redact_path as redact_path
 from ..telegram_connection import telegram_failure_text
 from ..utils import decrypt_api_key
 
@@ -167,18 +168,25 @@ def _execute_investec(
     balances: Optional[dict[str, float]] = None
     investec_reference: Optional[str] = None
 
-    logger.info("Sending movement %s to Investec", movement.id)
+    logger.info(
+        "Sending movement %s (%s) to Investec endpoint=%s",
+        movement.id,
+        movement.kind,
+        redact_path(endpoint),
+    )
     try:
         status_code, response_body = service.request_json(
             "POST", endpoint, json=movement.investec_body
         )
     except Exception as exc:
-        logger.warning(
-            "Investec call failed for movement %s: %s",
+        logger.exception(
+            "Investec call failed for movement %s (kind=%s): %s: %s",
             movement.id,
-            telegram_failure_text(exc) if isinstance(exc, requests.RequestException) else type(exc).__name__,
+            movement.kind,
+            type(exc).__name__,
+            telegram_failure_text(exc) if isinstance(exc, requests.RequestException) else exc,
         )
-        movement.failure_reason = type(exc).__name__
+        movement.failure_reason = f"{type(exc).__name__}: {exc}"[:500]
         settle(movement, "failed")
         db.commit()
         if movement.telegram_chat_id and movement.telegram_message_id:
@@ -211,7 +219,15 @@ def _execute_investec(
                 )
                 balances = None
     else:
-        movement.failure_reason = f"Investec HTTP {status_code}"
+        detail = response_body if isinstance(response_body, str) else json.dumps(response_body, default=str)
+        movement.failure_reason = f"Investec HTTP {status_code}: {detail}"[:500]
+        logger.error(
+            "Movement %s (%s) rejected by Investec: HTTP %s body=%s",
+            movement.id,
+            movement.kind,
+            status_code,
+            (detail or "")[:2000],
+        )
         settle(movement, "failed")
         render_state = "failed"
 

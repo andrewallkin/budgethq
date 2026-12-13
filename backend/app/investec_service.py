@@ -16,6 +16,28 @@ from .logging_utils import redact_account
 logger = logging.getLogger(__name__)
 
 
+_ACCOUNT_KEYS = {"accountid", "beneficiaryid", "beneficiaryaccountid", "sourceaccountid"}
+
+
+def _redact_path(path: str) -> str:
+    return "/".join(
+        redact_account(part) if len(part) > 12 else part
+        for part in path.split("/")
+    )
+
+
+def _redact_payload(value: Any) -> Any:
+    """Copy a request payload with account/beneficiary IDs masked, for safe logging."""
+    if isinstance(value, dict):
+        return {
+            k: redact_account(str(v)) if k.lower() in _ACCOUNT_KEYS else _redact_payload(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_payload(v) for v in value]
+    return value
+
+
 class InvestecService:
     """Handles Investec API authentication and requests"""
 
@@ -195,6 +217,28 @@ class InvestecService:
             body: Any = response.json()
         except ValueError:
             body = response.text or None
+
+        is_write = method.upper() != "GET"
+        if is_write or not response.ok:
+            log_fn = logger.info if response.ok else logger.error
+            log_fn(
+                "Investec %s %s -> HTTP %s | request_body=%s | content_type=%s | "
+                "correlation_id=%s | response_headers=%s | response_body=%s",
+                method,
+                _redact_path(endpoint),
+                response.status_code,
+                _redact_payload(kwargs.get("json")),
+                response.headers.get("Content-Type"),
+                response.headers.get("x-correlation-id")
+                or response.headers.get("X-Correlation-Id")
+                or response.headers.get("x-request-id"),
+                {
+                    k: v
+                    for k, v in response.headers.items()
+                    if k.lower().startswith(("x-", "www-authenticate", "retry-after"))
+                },
+                (response.text or "")[:2000],
+            )
         return response.status_code, body
 
     def list_accounts(self) -> List[Dict]:
