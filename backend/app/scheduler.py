@@ -446,13 +446,12 @@ def start_scheduler():
         replace_existing=True
     )
 
-    # Job 9: Expire Investec Telegram approvals every 5 minutes.
-    # Pending approvals last 15 minutes, so this still closes them soon after
-    # they lapse. A stuck approved row (no Investec response for 2 minutes)
-    # is marked failed on the next run.
+    # Job 9: Expire Investec Telegram approvals every minute.
+    # Idle runs stay quiet. A log is written only when a movement is expired
+    # or a stuck approval is marked failed.
     scheduler.add_job(
         expire_investec_approvals,
-        trigger=IntervalTrigger(minutes=5),
+        trigger=IntervalTrigger(minutes=1),
         id='expire_investec_approvals',
         name='Expire Investec movement approvals',
         replace_existing=True,
@@ -469,7 +468,7 @@ def start_scheduler():
     logger.info("  - Investec account sync: every hour")
     logger.info("  - Investec transaction sync: every 15 minutes")
     logger.info("  - Sygnia account sync: daily at 05:00 SAST (03:00 UTC)")
-    logger.info("  - Investec approval expiry: every 5 minutes")
+    logger.info("  - Investec approval expiry: every minute")
 
 
 def stop_scheduler():
