@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from app import auth, database, models
+from app.budget_plans import ResolvedPlan
 from app.routers import external_budget
 from app.routers.external import router as investments_router
 
@@ -48,22 +49,32 @@ class TestCategoriesEndpoint:
         assert by_slug["uncategorized"]["group"] == "neutral"
 
 
+def _plan(**overrides) -> ResolvedPlan:
+    values = dict(
+        period_end_year=2026,
+        period_end_month=10,
+        plan_source="saved",
+        source_period_end_year=None,
+        source_period_end_month=None,
+        editable=True,
+        start_day=22,
+        legacy_salary=0.0,
+        lines=[],
+    )
+    values.update(overrides)
+    return ResolvedPlan(**values)
+
+
 class TestBudgetSummary:
     def test_summary_falls_back_to_budget_salary_without_payslips(self):
         user = MagicMock(id=1)
-        budget = MagicMock(id=5, budget_period_start_day=22, salary=48000.0)
-        budget_query = MagicMock()
-        budget_query.filter.return_value.first.return_value = budget
-        category_query = MagicMock()
-        category_query.filter.return_value.all.return_value = []
-
-        db = MagicMock()
-        db.query.side_effect = [budget_query, category_query]
+        plan = _plan(legacy_salary=48000.0)
 
         with patch("app.routers.external_budget.monthly_budget_income_for_user", return_value=None), \
+             patch("app.routers.external_budget.load_resolved_plan", return_value=plan), \
              patch("app.routers.external_budget.get_current_period",
                    return_value=(date(2026, 9, 22), date(2026, 10, 21))):
-            client = _make_client(db, user=user)
+            client = _make_client(MagicMock(), user=user)
             response = client.get("/api/external/budget/summary")
 
         assert response.status_code == 200
@@ -76,28 +87,19 @@ class TestBudgetSummary:
     def test_summary_splits_excluded_items(self):
         user = MagicMock(id=1)
         income = MagicMock(amount=45000.0, year=2026, month=9, skipped_additional=True)
-
-        budget = MagicMock(id=5, budget_period_start_day=22)
         needs = [
             models.BudgetCategory(id=1, type="needs", name="Groceries", amount=7000.0,
                                   transaction_category="groceries", excluded=False),
             models.BudgetCategory(id=2, type="savings", name="TFSA", amount=4000.0,
                                   transaction_category="savings", excluded=True),
         ]
-
-        budget_query = MagicMock()
-        budget_query.filter.return_value.first.return_value = budget
-        category_query = MagicMock()
-        category_query.filter.return_value.all.return_value = needs
-
-        db = MagicMock()
-        # The router queries budget first, then BudgetCategory rows.
-        db.query.side_effect = [budget_query, category_query]
+        plan = _plan(lines=needs)
 
         with patch("app.routers.external_budget.monthly_budget_income_for_user", return_value=income), \
+             patch("app.routers.external_budget.load_resolved_plan", return_value=plan), \
              patch("app.routers.external_budget.get_current_period",
                    return_value=(date(2026, 9, 22), date(2026, 10, 21))):
-            client = _make_client(db, user=user)
+            client = _make_client(MagicMock(), user=user)
             response = client.get("/api/external/budget/summary")
 
         assert response.status_code == 200

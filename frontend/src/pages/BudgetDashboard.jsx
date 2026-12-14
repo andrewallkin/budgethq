@@ -18,6 +18,8 @@ import {
     paperMoneyTone,
     paperTitle,
 } from '../components/appUi'
+import { PeriodSwitcher, monthKeyFromParts } from '../components/PeriodSwitcher'
+import { budgetPlanStatus } from '../utils/budgetPlanStatus'
 
 const btnBase = 'inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-colors duration-200'
 const btnPrimary = `${btnBase} bg-[var(--paper-ink)] text-[var(--paper-card)] hover:opacity-90`
@@ -44,8 +46,12 @@ export default function BudgetDashboard() {
     const [activeTab, setActiveTab] = useState('needs')
 
     const [isSaving, setIsSaving] = useState(false)
+    const [saveError, setSaveError] = useState('')
     const hasLoadedData = useRef(false)
     const [hasUserEdited, setHasUserEdited] = useState(false)
+    const [selectedMonth, setSelectedMonth] = useState(null)
+    const [currentPeriodKey, setCurrentPeriodKey] = useState(null)
+    const [planMeta, setPlanMeta] = useState(null)
 
     // TFSA Portfolio data
     const [portfolioTotal, setPortfolioTotal] = useState(0)
@@ -54,10 +60,31 @@ export default function BudgetDashboard() {
     // Budget period (for non-calendar periods)
     const [currentPeriodLabel, setCurrentPeriodLabel] = useState(null)
 
-    // Load data on mount
     useEffect(() => {
-        fetchData()
+        let cancelled = false
+        axios.get('/api/budget/period/current')
+            .then((res) => {
+                if (cancelled) return
+                const key = monthKeyFromParts(res.data.end_year, res.data.end_month)
+                setCurrentPeriodKey(key)
+                setSelectedMonth(key)
+            })
+            .catch(() => {
+                if (cancelled) return
+                const now = new Date()
+                const key = monthKeyFromParts(now.getFullYear(), now.getMonth() + 1)
+                setCurrentPeriodKey(key)
+                setSelectedMonth(key)
+            })
+        return () => {
+            cancelled = true
+        }
     }, [])
+
+    useEffect(() => {
+        if (!selectedMonth) return
+        fetchData(selectedMonth)
+    }, [selectedMonth])
 
     // Fetch latest payslip data
     useEffect(() => {
@@ -78,20 +105,32 @@ export default function BudgetDashboard() {
         if (!hasLoadedData.current) return
         if (!hasUserEdited) return
         if (loading) return
+        if (planMeta?.editable === false) return
 
         const timer = setTimeout(() => {
             saveData()
         }, 1000)
 
         return () => clearTimeout(timer)
-    }, [needs, wants, savings, loading, hasUserEdited])
+    }, [needs, wants, savings, loading, hasUserEdited, planMeta])
 
-    const fetchData = async () => {
+    const showPeriod = (key) => {
+        hasLoadedData.current = false
+        setHasUserEdited(false)
+        setSaveError('')
+        setSelectedMonth(key)
+    }
+
+    const fetchData = async (monthKey) => {
+        setLoading(true)
+        hasLoadedData.current = false
+        setHasUserEdited(false)
         try {
+            const [year, month] = monthKey.split('-').map(Number)
             const [budgetRes, portfolioRes, periodRes] = await Promise.all([
-                axios.get('/api/budget/default_user'),
+                axios.get('/api/budget/default_user', { params: { year, month } }),
                 axios.get('/api/portfolio'),
-                axios.get('/api/budget/period/current').catch(() => null)
+                axios.get(`/api/budget/period?year=${year}&month=${month}`).catch(() => null)
             ])
 
             if (budgetRes.data && Object.keys(budgetRes.data).length > 0) {
@@ -108,10 +147,18 @@ export default function BudgetDashboard() {
                 setNeeds((budgetRes.data.needs || []).map(item => ({ ...item, transaction_category: item.transaction_category || 'uncategorized', excluded: item.excluded ?? false })))
                 setWants((budgetRes.data.wants || []).map(item => ({ ...item, transaction_category: item.transaction_category || 'uncategorized', excluded: item.excluded ?? false })))
                 setSavings((budgetRes.data.savings || []).map(item => ({ ...item, transaction_category: item.transaction_category || 'uncategorized', excluded: item.excluded ?? false })))
+                setPlanMeta({
+                    plan_source: budgetRes.data.plan_source,
+                    source_period_end_year: budgetRes.data.source_period_end_year,
+                    source_period_end_month: budgetRes.data.source_period_end_month,
+                    editable: budgetRes.data.editable !== false,
+                    period_end_year: budgetRes.data.period_end_year,
+                    period_end_month: budgetRes.data.period_end_month,
+                })
 
                 hasLoadedData.current = true
             } else {
-                // Even if no data, mark as loaded so saves can happen for new users
+                setPlanMeta(null)
                 hasLoadedData.current = true
             }
 
@@ -142,23 +189,39 @@ export default function BudgetDashboard() {
 
 
     const saveData = async () => {
+        if (!selectedMonth || planMeta?.editable === false) return
+        const [year, month] = selectedMonth.split('-').map(Number)
         setIsSaving(true)
+        setSaveError('')
         try {
-            // No need to inject emergency/RA fields anymore
             await axios.post('/api/budget/default_user', {
                 salary,
                 needs,
                 wants,
-                savings
+                savings,
+                period_end_year: year,
+                period_end_month: month,
             })
+            setHasUserEdited(false)
+            setPlanMeta((current) => ({
+                ...(current || {}),
+                plan_source: 'saved',
+                source_period_end_year: null,
+                source_period_end_month: null,
+                editable: true,
+                period_end_year: year,
+                period_end_month: month,
+            }))
         } catch (err) {
             console.error("Failed to save data", err)
+            setSaveError(err.response?.data?.detail || 'Could not save this period')
         } finally {
             setIsSaving(false)
         }
     }
 
     const addCategory = (type, name, amount = 0, transactionCategory = 'uncategorized') => {
+        if (planMeta?.editable === false) return
         setHasUserEdited(true)
         const newItem = { name, amount, transaction_category: transactionCategory, excluded: false }
         if (type === 'needs') setNeeds([...needs, newItem])
@@ -167,6 +230,7 @@ export default function BudgetDashboard() {
     }
 
     const updateCategory = (type, index, field, value) => {
+        if (planMeta?.editable === false) return
         setHasUserEdited(true)
         const list = type === 'needs' ? needs : type === 'wants' ? wants : savings
         const newList = [...list]
@@ -178,6 +242,7 @@ export default function BudgetDashboard() {
     }
 
     const removeCategory = (type, index) => {
+        if (planMeta?.editable === false) return
         setHasUserEdited(true)
         const list = type === 'needs' ? needs : type === 'wants' ? wants : savings
         const newList = list.filter((_, i) => i !== index)
@@ -252,12 +317,25 @@ export default function BudgetDashboard() {
         },
     ]
 
-    if (loading) {
+    const planStatus = budgetPlanStatus(planMeta)
+    const periodSwitcher = selectedMonth ? (
+        <PeriodSwitcher
+            value={selectedMonth}
+            isCurrent={currentPeriodKey != null && selectedMonth === currentPeriodKey}
+            onChange={showPeriod}
+            onCurrent={() => currentPeriodKey && showPeriod(currentPeriodKey)}
+        />
+    ) : null
+
+    if (!selectedMonth || loading) {
         return (
             <div className="mx-auto max-w-[1080px] space-y-8">
-                <header>
-                    <h1 className={paperTitle}>Budget</h1>
-                    <p className={`mt-1 ${paperEyebrow}`}>Loading…</p>
+                <header className="flex flex-wrap items-end justify-between gap-4">
+                    <div>
+                        <h1 className={paperTitle}>Budget</h1>
+                        <p className={`mt-1 ${paperEyebrow}`}>Loading…</p>
+                    </div>
+                    {periodSwitcher}
                 </header>
             </div>
         )
@@ -265,7 +343,7 @@ export default function BudgetDashboard() {
 
     return (
         <div className="mx-auto max-w-[1080px] space-y-8">
-            <header className="flex items-end justify-between gap-4">
+            <header className="flex flex-wrap items-end justify-between gap-4">
                 <div>
                     <h1 className={paperTitle}>Budget</h1>
                     <p className={`mt-1 ${paperEyebrow}`}>
@@ -273,8 +351,15 @@ export default function BudgetDashboard() {
                         {latestPayslip?.company_name ? ` · ${latestPayslip.company_name}` : ''}
                         {latestPayslip?.title ? ` · ${latestPayslip.title}` : ''}
                     </p>
+                    {planStatus ? (
+                        <p className="mt-2 max-w-xl text-sm leading-relaxed text-[var(--paper-muted)]">{planStatus}</p>
+                    ) : null}
+                    {saveError ? (
+                        <p className="mt-2 text-sm text-[var(--paper-brick)]" role="alert">{saveError}</p>
+                    ) : null}
                 </div>
-                <div className="flex shrink-0 items-center gap-4 text-sm">
+                <div className="flex flex-wrap items-center gap-4 text-sm">
+                    {periodSwitcher}
                     {isSaving ? (
                         <span className="text-xs text-[var(--paper-muted)]">Saving…</span>
                     ) : null}
@@ -426,6 +511,7 @@ export default function BudgetDashboard() {
                     <CategoryList
                         items={activeTab === 'needs' ? needs : activeTab === 'wants' ? wants : savings}
                         netIncome={netIncome}
+                        readOnly={planMeta?.editable === false}
                         onAdd={(name, amount, transactionCategory) => addCategory(activeTab, name, amount, transactionCategory)}
                         onUpdate={(index, field, val) => updateCategory(activeTab, index, field, val)}
                         onRemove={(index) => removeCategory(activeTab, index)}
@@ -500,7 +586,7 @@ function placeQuietMenu(button, align) {
     }
 }
 
-function QuietMenu({ value, options, labels, onChange, swatchFor, align = 'left' }) {
+function QuietMenu({ value, options, labels, onChange, swatchFor, align = 'left', disabled = false }) {
     const [open, setOpen] = useState(false)
     const [placement, setPlacement] = useState(null)
     const ref = useRef(null)
@@ -547,8 +633,11 @@ function QuietMenu({ value, options, labels, onChange, swatchFor, align = 'left'
                 type="button"
                 aria-haspopup="listbox"
                 aria-expanded={open}
-                onClick={() => setOpen((current) => !current)}
-                className="flex w-full cursor-pointer items-center gap-1.5 text-left text-xs text-[var(--paper-muted)] transition-colors hover:text-[var(--paper-ink)]"
+                disabled={disabled}
+                onClick={() => {
+                    if (!disabled) setOpen((current) => !current)
+                }}
+                className={`flex w-full items-center gap-1.5 text-left text-xs text-[var(--paper-muted)] transition-colors ${disabled ? 'cursor-default' : 'cursor-pointer hover:text-[var(--paper-ink)]'}`}
             >
                 {swatch ? <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: swatch }} aria-hidden="true" /> : null}
                 <span className="min-w-0 flex-1 truncate">{labels[value] || value}</span>
@@ -598,7 +687,7 @@ function QuietMenu({ value, options, labels, onChange, swatchFor, align = 'left'
     )
 }
 
-const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove }) => {
+const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, readOnly = false }) => {
     const [newName, setNewName] = useState('')
     const [newAmount, setNewAmount] = useState('')
     const [newTransactionCategory, setNewTransactionCategory] = useState('uncategorized')
@@ -629,8 +718,9 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove }) => {
                 <input
                     type="text"
                     value={item.name}
+                    readOnly={readOnly}
                     onChange={(e) => onUpdate(index, 'name', e.target.value)}
-                    className="min-w-0 flex-1 rounded-md border-none bg-transparent px-0 py-1 text-sm font-medium text-[var(--paper-ink)] outline-none transition-all focus:ring-2 focus:ring-[var(--paper-accent)]/20 sm:text-base"
+                    className="min-w-0 flex-1 rounded-md border-none bg-transparent px-0 py-1 text-sm font-medium text-[var(--paper-ink)] outline-none transition-all focus:ring-2 focus:ring-[var(--paper-accent)]/20 sm:text-base read-only:cursor-default"
                 />
                 <QuietMenu
                     value={item.transaction_category || 'uncategorized'}
@@ -638,6 +728,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove }) => {
                     labels={CATEGORY_LABELS}
                     swatchFor={(key) => CATEGORY_COLORS[key] || '#9ca3af'}
                     onChange={(next) => onUpdate(index, 'transaction_category', next)}
+                    disabled={readOnly}
                 />
                 <BlurredValue as="div" className="flex w-28 shrink-0 items-center justify-end gap-1">
                     <span className="text-sm tabular-nums text-[var(--paper-muted)]">R</span>
@@ -646,10 +737,11 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove }) => {
                         inputMode="decimal"
                         value={item.amount}
                         placeholder="0"
+                        readOnly={readOnly}
                         onChange={(e) => onUpdate(index, 'amount', sanitizeAmount(e.target.value))}
                         onFocus={(e) => e.target.select()}
                         onKeyDown={amountKeyDown()}
-                        className="w-full min-w-0 border-none bg-transparent py-1 text-right text-sm tabular-nums text-[var(--paper-ink)] outline-none sm:text-base"
+                        className="w-full min-w-0 border-none bg-transparent py-1 text-right text-sm tabular-nums text-[var(--paper-ink)] outline-none sm:text-base read-only:cursor-default"
                     />
                 </BlurredValue>
                 <span className="w-8 shrink-0 text-right text-xs text-[var(--paper-muted)]">/mo</span>
@@ -660,22 +752,26 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove }) => {
                         <BlurredValue>({formatNumber(percentage, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%)</BlurredValue>
                     )}
                 </span>
-                <button
-                    type="button"
-                    onClick={() => onUpdate(index, 'excluded', !isExcluded)}
-                    title="Exclude from Budget Analysis (transaction comparison)"
-                    className={`cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-all sm:opacity-0 sm:group-hover:opacity-100 ${isExcluded ? 'text-[var(--paper-accent)]' : 'hover:text-[var(--paper-ink)]'}`}
-                >
-                    <BarChart2 className="h-4 w-4" />
-                </button>
-                <button
-                    type="button"
-                    onClick={() => onRemove(index)}
-                    className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-all hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-brick)] sm:opacity-0 sm:group-hover:opacity-100"
-                    aria-label="Delete item"
-                >
-                    <Trash2 className="h-4 w-4" />
-                </button>
+                {readOnly ? null : (
+                    <button
+                        type="button"
+                        onClick={() => onUpdate(index, 'excluded', !isExcluded)}
+                        title="Exclude from Budget Analysis (transaction comparison)"
+                        className={`cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-all sm:opacity-0 sm:group-hover:opacity-100 ${isExcluded ? 'text-[var(--paper-accent)]' : 'hover:text-[var(--paper-ink)]'}`}
+                    >
+                        <BarChart2 className="h-4 w-4" />
+                    </button>
+                )}
+                {readOnly ? null : (
+                    <button
+                        type="button"
+                        onClick={() => onRemove(index)}
+                        className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-all hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-brick)] sm:opacity-0 sm:group-hover:opacity-100"
+                        aria-label="Delete item"
+                    >
+                        <Trash2 className="h-4 w-4" />
+                    </button>
+                )}
             </div>
         )
     }
@@ -688,6 +784,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove }) => {
                     <p className="py-6 text-center text-sm text-[var(--paper-muted)]">No categories yet</p>
                 ) : null}
             </div>
+            {readOnly ? null : (
             <div className="flex flex-col gap-3 border-t border-[var(--paper-line)] pt-4 sm:flex-row sm:items-center">
                 <input
                     type="text"
@@ -721,6 +818,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove }) => {
                     Add
                 </button>
             </div>
+            )}
         </div>
     )
 }

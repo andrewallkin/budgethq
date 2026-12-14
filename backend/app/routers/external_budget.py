@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from .. import auth, database, models
 from ..budget_period import get_current_period, get_period_dates_for_end_month
+from ..budget_plans import load_resolved_plan, start_day_for_user
 from ..external_transactions import (
     get_transaction,
     list_transactions,
@@ -92,9 +93,9 @@ async def get_external_budget_summary(
     db: Session = Depends(database.get_db),
 ):
     income = monthly_budget_income_for_user(db, current_user.id)
-    budget = db.query(models.Budget).filter(models.Budget.user_id == current_user.id).first()
+    plan = load_resolved_plan(db, current_user)
 
-    def _item(c: models.BudgetCategory) -> dict:
+    def _item(c) -> dict:
         return {
             "type": c.type,
             "name": c.name,
@@ -103,24 +104,17 @@ async def get_external_budget_summary(
             "excluded": bool(c.excluded),
         }
 
-    items = []
-    if budget:
-        items = [
-            _item(c)
-            for c in db.query(models.BudgetCategory)
-            .filter(models.BudgetCategory.budget_id == budget.id)
-            .all()
-        ]
+    items = [_item(c) for c in plan.lines]
 
     # Mirror routers/budget.py: when no payslip-backed income exists, fall back
-    # to the budget's salary, with payslip fields unset.
+    # to the stored salary, with payslip fields unset.
     if income is not None:
         income_amount = income.amount
         income_year = income.year
         income_month = income.month
         income_skipped_additional = bool(income.skipped_additional)
-    elif budget is not None and budget.salary:
-        income_amount = budget.salary
+    elif plan.legacy_salary:
+        income_amount = plan.legacy_salary
         income_year = None
         income_month = None
         income_skipped_additional = False
@@ -130,7 +124,7 @@ async def get_external_budget_summary(
         income_month = None
         income_skipped_additional = False
 
-    start_day = (budget.budget_period_start_day if budget else 1) or 1
+    start_day = plan.start_day or 1
     # get_current_period(reference_date, start_day) — see budget_period.py:43
     from_date, to_date = get_current_period(date.today(), start_day)
 
@@ -159,8 +153,7 @@ async def get_external_budget_comparison(
     current_user: models.User = Depends(auth.get_user_from_external_api_key),
     db: Session = Depends(database.get_db),
 ):
-    budget = db.query(models.Budget).filter(models.Budget.user_id == current_user.id).first()
-    start_day = (budget.budget_period_start_day if budget else 1) or 1
+    start_day = start_day_for_user(current_user)
 
     if period:
         try:
@@ -176,7 +169,13 @@ async def get_external_budget_comparison(
     transactions = build_transactions_query(
         db, current_user.id, from_date=from_date.isoformat(), to_date=to_date.isoformat()
     ).all()
-    summary = build_budget_comparison(db, current_user.id, transactions)
+    summary = build_budget_comparison(
+        db,
+        current_user.id,
+        transactions,
+        year=to_date.year,
+        month=to_date.month,
+    )
 
     rows = [] if summary is None else [
         {

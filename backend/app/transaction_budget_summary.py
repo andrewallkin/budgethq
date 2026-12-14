@@ -6,6 +6,7 @@ from typing import Iterable, List, Optional
 from sqlalchemy.orm import Session
 
 from . import models
+from .budget_plans import load_resolved_plan
 from .payslip_budget import monthly_budget_income_for_user
 from .transaction_categories import EARNINGS_CATEGORIES, category_label
 from .transaction_links import (
@@ -68,26 +69,26 @@ def _empty_category_totals() -> dict[str, float]:
     return {key: 0.0 for key in COMPARISON_CATEGORIES + ["income", "transfers"]}
 
 
-def get_budgeted_amounts_by_category(db: Session, user_id: int) -> dict[str, float]:
-    """Sum non-excluded budget line items by transaction_category."""
+def get_budgeted_amounts_by_category(
+    db: Session,
+    user_id: int,
+    year: Optional[int] = None,
+    month: Optional[int] = None,
+) -> dict[str, float]:
+    """Sum non-excluded budget line items by transaction_category for one period."""
     totals = _empty_category_totals()
-
-    budget = db.query(models.Budget).filter(models.Budget.user_id == user_id).first()
-    if not budget:
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if user is None:
         return totals
 
+    plan = load_resolved_plan(db, user, year, month)
     income = monthly_budget_income_for_user(db, user_id)
     if income:
         totals["income"] = income.amount
-    elif budget.salary:
-        totals["income"] = budget.salary
+    elif plan.legacy_salary:
+        totals["income"] = plan.legacy_salary
 
-    categories = (
-        db.query(models.BudgetCategory)
-        .filter(models.BudgetCategory.budget_id == budget.id)
-        .all()
-    )
-    for item in categories:
+    for item in plan.lines:
         if item.excluded:
             continue
         cat = item.transaction_category or "uncategorized"
@@ -127,12 +128,14 @@ def build_budget_comparison(
     db: Session,
     user_id: int,
     transactions: Iterable,
+    year: Optional[int] = None,
+    month: Optional[int] = None,
 ) -> Optional[BudgetComparisonSummary]:
     """Build budget vs actual rows matching Budget Analysis comparison table."""
     transaction_list = list(transactions)
     links = load_user_transaction_links(db, user_id)
 
-    budgeted = get_budgeted_amounts_by_category(db, user_id)
+    budgeted = get_budgeted_amounts_by_category(db, user_id, year, month)
     actual = compute_actual_spending(transaction_list, links)
 
     has_budget = any(budgeted[cat] > 0 for cat in COMPARISON_CATEGORIES) or budgeted["income"] > 0

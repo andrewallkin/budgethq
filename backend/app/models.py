@@ -38,7 +38,8 @@ class User(Base):
     # Emergency fund designation
     emergency_fund_account_id = Column(Integer, ForeignKey("investec_accounts.id"), nullable=True)
 
-    budget = relationship("Budget", back_populates="owner", uselist=False)
+    budget_period_start_day = Column(Integer, nullable=True)  # 1-31, 1 = calendar month
+    budgets = relationship("Budget", back_populates="owner")
     emergency_savings = relationship("EmergencySavings", back_populates="owner", uselist=False)
     retirement_annuity = relationship("RetirementAnnuity", back_populates="owner", uselist=False)
     ra_value_history = relationship("RAValueHistory", back_populates="owner")
@@ -118,13 +119,18 @@ class UserSheet(Base):
 
 class Budget(Base):
     __tablename__ = "budgets"
+    __table_args__ = (
+        UniqueConstraint("user_id", "period_end_year", "period_end_month", name="uq_budgets_user_period"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"))
     salary = Column(Float, default=0)
-    budget_period_start_day = Column(Integer, nullable=True, default=1)  # 1-31, 1 = calendar month
+    budget_period_start_day = Column(Integer, nullable=True, default=1)  # legacy copy; the user column is authoritative
+    period_end_year = Column(Integer, nullable=False)
+    period_end_month = Column(Integer, nullable=False)
 
-    owner = relationship("User", back_populates="budget")
+    owner = relationship("User", back_populates="budgets")
     categories = relationship("BudgetCategory", back_populates="budget")
 
 
