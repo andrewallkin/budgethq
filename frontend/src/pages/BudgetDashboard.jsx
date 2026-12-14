@@ -270,7 +270,14 @@ export default function BudgetDashboard() {
         return (amount / total) * 100
     }
 
-    const periodTitle = currentPeriodLabel || new Date().toLocaleDateString('en-ZA', { month: 'long', year: 'numeric' })
+    const selectedPeriodTitle = selectedMonth
+        ? new Date(
+              Number(selectedMonth.slice(0, 4)),
+              Number(selectedMonth.slice(5, 7)) - 1,
+              1,
+          ).toLocaleDateString('en-ZA', { month: 'long', year: 'numeric' })
+        : ''
+    const periodTitle = currentPeriodLabel || selectedPeriodTitle
     const remainingPct = netIncome > 0 ? (remaining / netIncome) * 100 : 0
     const pct = (value) =>
         formatPercent(Math.abs(value), { minimumFractionDigits: 0, maximumFractionDigits: 0 })
