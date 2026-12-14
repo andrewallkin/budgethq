@@ -25,9 +25,14 @@ def _require_aware(now: datetime) -> None:
         raise ValueError("now must be timezone-aware")
 
 
-def expire_due_movements(db: Session, now: datetime, edit_bubble: EditBubbleFn) -> None:
-    """Expire due pending movements and fail stale approved rows with no Investec response."""
+def expire_due_movements(db: Session, now: datetime, edit_bubble: EditBubbleFn) -> tuple[int, int]:
+    """Expire due pending movements and fail stale approved rows with no Investec response.
+
+    Returns (expired_count, failed_count).
+    """
     _require_aware(now)
+    expired = 0
+    failed = 0
 
     pending_rows = (
         db.query(models.InvestecMovement)
@@ -41,6 +46,7 @@ def expire_due_movements(db: Session, now: datetime, edit_bubble: EditBubbleFn) 
         prev = movement.status
         new_status = claim(movement, "expire", now)
         if prev == STATUS_PENDING and new_status == STATUS_EXPIRED:
+            expired += 1
             logger.info("Expired movement %s", movement.id)
             edit_bubble(movement, "expired")
 
@@ -57,6 +63,7 @@ def expire_due_movements(db: Session, now: datetime, edit_bubble: EditBubbleFn) 
     for movement in stuck_rows:
         movement.failure_reason = "unclear"
         movement.status = STATUS_FAILED
+        failed += 1
         logger.warning(
             "Movement %s stayed approved without an Investec response; marked failed",
             movement.id,
@@ -65,6 +72,7 @@ def expire_due_movements(db: Session, now: datetime, edit_bubble: EditBubbleFn) 
 
     if pending_rows or stuck_rows:
         db.commit()
+    return expired, failed
 
 
 async def ensure_telegram_webhooks(

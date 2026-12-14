@@ -1,13 +1,15 @@
 import { useState, useEffect, Fragment } from 'react'
 import { Link } from 'react-router-dom'
 import axios from 'axios'
-import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
+import { AlertTriangle, ChevronDown } from 'lucide-react'
 import BlurredValue from '../components/BlurredValue'
 import { useAuth } from '../context/AuthContext'
 import { formatCurrency, formatPercent } from '../utils/numberFormatting'
 import { Bar, BarChart, CartesianGrid, Cell, LabelList, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { EARNINGS_CATEGORIES, EXPENSE_CATEGORIES, OFFSET_CATEGORIES, CATEGORY_LABELS } from '../utils/transactionCategories'
 import { BankingLoading, BankingPageHeader } from '../components/BankingNav'
+import { PeriodSwitcher, monthKeyFromParts } from '../components/PeriodSwitcher'
+import { budgetPlanStatus } from '../utils/budgetPlanStatus'
 import {
     PAPER_BUDGET_COLORS,
     PAPER_CHART,
@@ -15,7 +17,6 @@ import {
     paperBtnGhost,
     paperDivider,
     paperEyebrow,
-    paperIconBtn,
     paperMoney,
     paperMoneyTone,
 } from '../components/appUi'
@@ -43,67 +44,6 @@ function formatPeriodRange(fromDate, toDate) {
     const to = new Date(toDate)
     const opts = { day: 'numeric', month: 'short', year: 'numeric' }
     return `${from.toLocaleDateString('en-ZA', opts)} – ${to.toLocaleDateString('en-ZA', opts)}`
-}
-
-function monthKeyFromParts(year, month) {
-    return `${year}-${String(month).padStart(2, '0')}`
-}
-
-function shiftMonthKey(key, delta) {
-    const [year, month] = key.split('-').map(Number)
-    const next = new Date(year, month - 1 + delta, 1)
-    return monthKeyFromParts(next.getFullYear(), next.getMonth() + 1)
-}
-
-function formatMonthLabel(key) {
-    const [year, month] = key.split('-').map(Number)
-    return new Date(year, month - 1, 1).toLocaleDateString('en-ZA', { month: 'short', year: 'numeric' })
-}
-
-function PeriodSwitcher({ value, isCurrent, onChange, onCurrent }) {
-    return (
-        <div className="inline-flex items-center rounded-lg border border-[var(--paper-line)] bg-[var(--paper-card)] p-1">
-            <button
-                type="button"
-                className={paperIconBtn}
-                aria-label="Previous period"
-                onClick={() => onChange(shiftMonthKey(value, -1))}
-            >
-                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-            </button>
-            <label className="relative mx-0.5 block h-10 w-[7.75rem] cursor-pointer">
-                <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm font-medium tabular-nums text-[var(--paper-ink)]">
-                    {formatMonthLabel(value)}
-                </span>
-                <span className="sr-only">Budget period</span>
-                <input
-                    type="month"
-                    value={value}
-                    onChange={(e) => {
-                        if (e.target.value) onChange(e.target.value)
-                    }}
-                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                />
-            </label>
-            <button
-                type="button"
-                className={paperIconBtn}
-                aria-label="Next period"
-                onClick={() => onChange(shiftMonthKey(value, 1))}
-            >
-                <ChevronRight className="h-4 w-4" aria-hidden="true" />
-            </button>
-            {isCurrent ? null : (
-                <button
-                    type="button"
-                    onClick={onCurrent}
-                    className={`${paperIconBtn} px-3 text-sm font-medium`}
-                >
-                    Now
-                </button>
-            )}
-        </div>
-    )
 }
 
 function formatAxisRand(value) {
@@ -240,10 +180,10 @@ export default function BudgetAnalysis() {
         setLoading(true)
         setError('')
         try {
-            const budgetResponse = await axios.get('/api/budget/default_user')
+            const [year, month] = selectedMonth.split('-').map(Number)
+            const budgetResponse = await axios.get('/api/budget/default_user', { params: { year, month } })
             setBudget(budgetResponse.data)
 
-            const [year, month] = selectedMonth.split('-').map(Number)
             const periodResponse = await axios.get(`/api/budget/period?year=${year}&month=${month}`)
             const { from_date: fromDate, to_date: toDate } = periodResponse.data
             setPeriodRange({ from_date: fromDate, to_date: toDate })
@@ -596,9 +536,12 @@ export default function BudgetAnalysis() {
             <BankingPageHeader
                 title="Budget analysis"
                 description={
-                    periodRange && budget?.budget_period_start_day !== 1
-                        ? formatPeriodRange(periodRange.from_date, periodRange.to_date)
-                        : undefined
+                    [
+                        periodRange && budget?.budget_period_start_day !== 1
+                            ? formatPeriodRange(periodRange.from_date, periodRange.to_date)
+                            : '',
+                        budgetPlanStatus(budget, { includeSaved: false }),
+                    ].filter(Boolean).join(' ') || undefined
                 }
                 actions={periodActions}
             />

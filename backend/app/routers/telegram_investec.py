@@ -20,7 +20,7 @@ from ..investec_movement import (
     settle,
 )
 from ..investec_movement_text import render_bubble
-from ..investec_service import InvestecService, _redact_path as redact_path
+from ..investec_service import InvestecService
 from ..telegram_connection import telegram_failure_text
 from ..utils import decrypt_api_key
 
@@ -168,12 +168,6 @@ def _execute_investec(
     balances: Optional[dict[str, float]] = None
     investec_reference: Optional[str] = None
 
-    logger.info(
-        "Sending movement %s (%s) to Investec endpoint=%s",
-        movement.id,
-        movement.kind,
-        redact_path(endpoint),
-    )
     try:
         status_code, response_body = service.request_json(
             "POST", endpoint, json=movement.investec_body
@@ -222,21 +216,28 @@ def _execute_investec(
         detail = response_body if isinstance(response_body, str) else json.dumps(response_body, default=str)
         movement.failure_reason = f"Investec HTTP {status_code}: {detail}"[:500]
         logger.error(
-            "Movement %s (%s) rejected by Investec: HTTP %s body=%s",
+            "Movement %s (%s) rejected by Investec: HTTP %s",
             movement.id,
             movement.kind,
             status_code,
-            (detail or "")[:2000],
         )
         settle(movement, "failed")
         render_state = "failed"
 
-    logger.info(
-        "Movement %s Investec HTTP %s outcome %s",
-        movement.id,
-        status_code,
-        render_state,
-    )
+    if render_state != "failed":
+        snap = movement.display_snapshot or {}
+        to_name = snap.get("to_name") or snap.get("to_beneficiary_name") or ""
+        logger.info(
+            "Investec %s movement=%s amount=%s from=%s to=%s reference=%s HTTP %s outcome=%s",
+            movement.kind,
+            movement.id,
+            snap.get("amount", ""),
+            snap.get("from_name", ""),
+            to_name,
+            snap.get("my_reference") or "",
+            status_code,
+            render_state,
+        )
     db.commit()
     if movement.telegram_chat_id and movement.telegram_message_id:
         text = render_bubble(

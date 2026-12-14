@@ -22,6 +22,20 @@ class ContextInjectorFilter(logging.Filter):
         return True
 
 
+class QuietIdleInvestecExpiryFilter(logging.Filter):
+    """Drop APScheduler's per-run lines for the approval expiry job.
+
+    That job logs its own result when it expires or fails a movement.
+    """
+
+    _JOB = "Expire Investec movement approvals"
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.name != "apscheduler.executors.default" or record.levelno > logging.INFO:
+            return True
+        return self._JOB not in record.getMessage()
+
+
 class JSONFormatter(logging.Formatter):
     """Emit structured JSON logs for production log aggregation."""
 
@@ -89,8 +103,11 @@ def configure_logging():
 
     # Inject request_id/user_id into all log records (for JSON and human formats)
     context_filter = ContextInjectorFilter()
+    expiry_filter = QuietIdleInvestecExpiryFilter()
     console_handler.addFilter(context_filter)
+    console_handler.addFilter(expiry_filter)
     file_handler.addFilter(context_filter)
+    file_handler.addFilter(expiry_filter)
 
     # Configure root logger
     logging.basicConfig(

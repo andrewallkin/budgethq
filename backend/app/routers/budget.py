@@ -1,125 +1,187 @@
 import logging
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy.orm import Session
-from pydantic import BaseModel
-from typing import List, Optional
-from .. import models, database, auth
 from datetime import date
-from ..budget_period import get_period_dates_for_end_month, get_current_period
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from .. import auth, database, models
+from ..budget_period import get_current_period, get_period_dates_for_end_month
+from ..budget_plans import (
+    choose_plan,
+    current_end_month,
+    load_resolved_plan,
+    start_day_for_user,
+)
 from ..payslip_budget import monthly_budget_income_for_user
 from ..transaction_categories import BUDGET_TRANSACTION_CATEGORIES
 
 logger = logging.getLogger(__name__)
 
-# Pydantic Models for Budget
+
 class CategoryBase(BaseModel):
     name: str
     amount: float
-    transaction_category: Optional[str] = "uncategorized"
-    excluded: Optional[bool] = False
+    transaction_category: str | None = "uncategorized"
+    excluded: bool | None = False
+
 
 class BudgetData(BaseModel):
     salary: float
-    needs: List[CategoryBase]
-    wants: List[CategoryBase]
-    savings: List[CategoryBase]
-    budget_period_start_day: Optional[int] = None
+    needs: list[CategoryBase]
+    wants: list[CategoryBase]
+    savings: list[CategoryBase]
+    budget_period_start_day: int | None = None
+    period_end_year: int | None = None
+    period_end_month: int | None = None
 
 
 class BudgetSettingsUpdate(BaseModel):
-    budget_period_start_day: Optional[int] = None
+    budget_period_start_day: int | None = None
 
 
 router = APIRouter(prefix="/budget", tags=["budget"])
 
-@router.get("/default_user")
-async def get_budget(current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(database.get_db)):
-    budget = db.query(models.Budget).filter(models.Budget.user_id == current_user.id).first()
 
-    # Use the latest normal payslip for monthly income. If the newest slip has
-    # additional income (bonus), skip it and use the previous one without a bonus.
-    income = monthly_budget_income_for_user(db, current_user.id)
-    net_salary = income.amount if income else None
-    if net_salary is None and budget and budget.salary:
-        net_salary = budget.salary
+def _clamp_start_day(start_day: int | None) -> int:
+    if start_day is None or not 1 <= start_day <= 31:
+        return 1
+    return start_day
 
-    salary_payslip_year = income.year if income else None
-    salary_payslip_month = income.month if income else None
-    salary_skipped_additional = bool(income.skipped_additional) if income else False
 
-    if not budget:
-        return {
-            "salary": net_salary,
-            "salary_payslip_year": salary_payslip_year,
-            "salary_payslip_month": salary_payslip_month,
-            "salary_skipped_additional": salary_skipped_additional,
-            "needs": [],
-            "wants": [],
-            "savings": [],
-            "budget_period_start_day": 1
+def _line_payload(lines, line_type: str) -> list[dict]:
+    return [
+        {
+            "name": line.name,
+            "amount": line.amount,
+            "transaction_category": line.transaction_category or "uncategorized",
+            "excluded": bool(line.excluded),
         }
+        for line in lines
+        if line.type == line_type
+    ]
 
-    needs = db.query(models.BudgetCategory).filter(models.BudgetCategory.budget_id == budget.id, models.BudgetCategory.type == 'needs').all()
-    wants = db.query(models.BudgetCategory).filter(models.BudgetCategory.budget_id == budget.id, models.BudgetCategory.type == 'wants').all()
-    savings = db.query(models.BudgetCategory).filter(models.BudgetCategory.budget_id == budget.id, models.BudgetCategory.type == 'savings').all()
 
-    start_day = budget.budget_period_start_day if budget.budget_period_start_day is not None else 1
+def _budget_payload(plan, income) -> dict:
+    if income is not None:
+        salary = income.amount
+        salary_year = income.year
+        salary_month = income.month
+        salary_skipped = bool(income.skipped_additional)
+    elif plan.legacy_salary:
+        salary = plan.legacy_salary
+        salary_year = None
+        salary_month = None
+        salary_skipped = False
+    else:
+        salary = None
+        salary_year = None
+        salary_month = None
+        salary_skipped = False
 
     return {
-        "salary": net_salary,
-        "salary_payslip_year": salary_payslip_year,
-        "salary_payslip_month": salary_payslip_month,
-        "salary_skipped_additional": salary_skipped_additional,
-        "needs": [{"name": c.name, "amount": c.amount, "transaction_category": c.transaction_category or "uncategorized", "excluded": c.excluded or False} for c in needs],
-        "wants": [{"name": c.name, "amount": c.amount, "transaction_category": c.transaction_category or "uncategorized", "excluded": c.excluded or False} for c in wants],
-        "savings": [{"name": c.name, "amount": c.amount, "transaction_category": c.transaction_category or "uncategorized", "excluded": c.excluded or False} for c in savings],
-        "budget_period_start_day": start_day
+        "salary": salary,
+        "salary_payslip_year": salary_year,
+        "salary_payslip_month": salary_month,
+        "salary_skipped_additional": salary_skipped,
+        "needs": _line_payload(plan.lines, "needs"),
+        "wants": _line_payload(plan.lines, "wants"),
+        "savings": _line_payload(plan.lines, "savings"),
+        "budget_period_start_day": plan.start_day,
+        "period_end_year": plan.period_end_year,
+        "period_end_month": plan.period_end_month,
+        "plan_source": plan.plan_source,
+        "source_period_end_year": plan.source_period_end_year,
+        "source_period_end_month": plan.source_period_end_month,
+        "editable": plan.editable,
     }
 
+
+def _normalize_category(cat: str | None) -> str:
+    if not cat or cat not in BUDGET_TRANSACTION_CATEGORIES:
+        return "uncategorized"
+    return cat
+
+
+def _replace_lines(db: Session, budget_id: int, data: BudgetData) -> None:
+    db.query(models.BudgetCategory).filter(models.BudgetCategory.budget_id == budget_id).delete()
+    for line_type, items in (("needs", data.needs), ("wants", data.wants), ("savings", data.savings)):
+        for item in items:
+            db.add(
+                models.BudgetCategory(
+                    budget_id=budget_id,
+                    type=line_type,
+                    name=item.name,
+                    amount=item.amount,
+                    transaction_category=_normalize_category(item.transaction_category),
+                    excluded=bool(item.excluded),
+                )
+            )
+
+
+@router.get("/default_user")
+async def get_budget(
+    year: int | None = Query(None, ge=2000, le=2100),
+    month: int | None = Query(None, ge=1, le=12),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    if (year is None) != (month is None):
+        raise HTTPException(status_code=400, detail="year and month must be provided together")
+
+    income = monthly_budget_income_for_user(db, current_user.id)
+    plan = load_resolved_plan(db, current_user, year, month)
+    return _budget_payload(plan, income)
+
+
 @router.post("/default_user")
-async def save_budget(data: BudgetData, current_user: models.User = Depends(auth.get_current_user), db: Session = Depends(database.get_db)):
-    budget = db.query(models.Budget).filter(models.Budget.user_id == current_user.id).first()
-
-    if not budget:
-        budget = models.Budget(user_id=current_user.id)
-        db.add(budget)
-        db.commit()
-        db.refresh(budget)
-
-    # Salary is now derived from payslip data
-    # We ignore the incoming salary value
-
-    # Update budget_period_start_day if provided
+async def save_budget(
+    data: BudgetData,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
     if data.budget_period_start_day is not None:
-        start_day = data.budget_period_start_day
-        if 1 <= start_day <= 31:
-            budget.budget_period_start_day = start_day
-        else:
-            budget.budget_period_start_day = 1
+        current_user.budget_period_start_day = _clamp_start_day(data.budget_period_start_day)
 
-    # Clear existing categories
-    db.query(models.BudgetCategory).filter(models.BudgetCategory.budget_id == budget.id).delete()
+    start_day = start_day_for_user(current_user)
+    if (data.period_end_year is None) != (data.period_end_month is None):
+        raise HTTPException(status_code=400, detail="period_end_year and period_end_month must be provided together")
+    if data.period_end_year is None:
+        year, month = current_end_month(date.today(), start_day)
+    else:
+        year, month = data.period_end_year, data.period_end_month
+        if not (2000 <= year <= 2100 and 1 <= month <= 12):
+            raise HTTPException(status_code=400, detail="period must be a valid end month")
 
-    def _normalize_category(cat: Optional[str]) -> str:
-        if not cat or cat not in BUDGET_TRANSACTION_CATEGORIES:
-            return "uncategorized"
-        return cat
+    rows = db.query(models.Budget).filter(models.Budget.user_id == current_user.id).all()
+    choice = choose_plan(
+        [(row.period_end_year, row.period_end_month) for row in rows if row.period_end_year and row.period_end_month],
+        year,
+        month,
+        start_day,
+        date.today(),
+    )
+    if not choice.editable:
+        raise HTTPException(status_code=400, detail="This period is closed and cannot be edited")
 
-    for item in data.needs:
-        tc = _normalize_category(item.transaction_category)
-        excluded = item.excluded or False
-        db.add(models.BudgetCategory(budget_id=budget.id, type='needs', name=item.name, amount=item.amount, transaction_category=tc, excluded=excluded))
-    for item in data.wants:
-        tc = _normalize_category(item.transaction_category)
-        excluded = item.excluded or False
-        db.add(models.BudgetCategory(budget_id=budget.id, type='wants', name=item.name, amount=item.amount, transaction_category=tc, excluded=excluded))
-    for item in data.savings:
-        tc = _normalize_category(item.transaction_category)
-        excluded = item.excluded or False
-        db.add(models.BudgetCategory(budget_id=budget.id, type='savings', name=item.name, amount=item.amount, transaction_category=tc, excluded=excluded))
+    budget = next(
+        (row for row in rows if row.period_end_year == year and row.period_end_month == month),
+        None,
+    )
+    if budget is None:
+        budget = models.Budget(
+            user_id=current_user.id,
+            salary=0,
+            budget_period_start_day=start_day,
+            period_end_year=year,
+            period_end_month=month,
+        )
+        db.add(budget)
+        db.flush()
 
+    _replace_lines(db, budget.id, data)
     db.commit()
-    logger.info("Budget saved", extra={"user_id": current_user.id})
+    logger.info("Budget saved", extra={"user_id": current_user.id, "period_end_year": year, "period_end_month": month})
     return {"status": "success"}
 
 
@@ -129,18 +191,9 @@ async def update_budget_settings(
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db),
 ):
-    """Update budget settings (e.g. budget_period_start_day) without replacing categories."""
-    budget = db.query(models.Budget).filter(models.Budget.user_id == current_user.id).first()
-    if not budget:
-        budget = models.Budget(user_id=current_user.id)
-        db.add(budget)
-        db.commit()
-        db.refresh(budget)
-
+    """Update the single budget start day without replacing categories."""
     if data.budget_period_start_day is not None:
-        start_day = data.budget_period_start_day
-        budget.budget_period_start_day = start_day if 1 <= start_day <= 31 else 1
-
+        current_user.budget_period_start_day = _clamp_start_day(data.budget_period_start_day)
     db.commit()
     logger.info("Budget settings updated", extra={"user_id": current_user.id})
     return {"status": "success"}
@@ -153,12 +206,9 @@ async def get_budget_period(
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db),
 ):
-    """
-    Get from_date and to_date for the budget period that ends in the given month.
-    Uses the user's budget_period_start_day (default 1 = calendar month).
-    """
-    budget = db.query(models.Budget).filter(models.Budget.user_id == current_user.id).first()
-    start_day = budget.budget_period_start_day if budget and budget.budget_period_start_day is not None else 1
+    """Get from_date and to_date for the budget period that ends in the given month."""
+    del db
+    start_day = start_day_for_user(current_user)
     from_date, to_date = get_period_dates_for_end_month(year, month, start_day)
     return {"from_date": from_date.isoformat(), "to_date": to_date.isoformat()}
 
@@ -168,12 +218,9 @@ async def get_current_budget_period(
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db),
 ):
-    """
-    Get from_date and to_date for the budget period containing today.
-    Also returns end_year and end_month for the period (for month picker display).
-    """
-    budget = db.query(models.Budget).filter(models.Budget.user_id == current_user.id).first()
-    start_day = budget.budget_period_start_day if budget and budget.budget_period_start_day is not None else 1
+    """Get from_date and to_date for the budget period containing today."""
+    del db
+    start_day = start_day_for_user(current_user)
     from_date, to_date = get_current_period(date.today(), start_day)
     return {
         "from_date": from_date.isoformat(),

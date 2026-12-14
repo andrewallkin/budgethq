@@ -16,9 +16,6 @@ from .logging_utils import redact_account
 logger = logging.getLogger(__name__)
 
 
-_ACCOUNT_KEYS = {"accountid", "beneficiaryid", "beneficiaryaccountid", "sourceaccountid"}
-
-
 def _redact_path(path: str) -> str:
     return "/".join(
         redact_account(part) if len(part) > 12 else part
@@ -26,16 +23,49 @@ def _redact_path(path: str) -> str:
     )
 
 
-def _redact_payload(value: Any) -> Any:
-    """Copy a request payload with account/beneficiary IDs masked, for safe logging."""
-    if isinstance(value, dict):
-        return {
-            k: redact_account(str(v)) if k.lower() in _ACCOUNT_KEYS else _redact_payload(v)
-            for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_redact_payload(v) for v in value]
-    return value
+def _write_summary(payload: Any) -> str:
+    """Amount, destination, and reference from a transfer or payment body."""
+    if not isinstance(payload, dict):
+        return ""
+    item: dict[str, Any] = {}
+    for key in ("transferList", "paymentList"):
+        items = payload.get(key)
+        if isinstance(items, list) and items and isinstance(items[0], dict):
+            item = items[0]
+            break
+    parts: list[str] = []
+    amount = item.get("amount")
+    if amount not in (None, ""):
+        parts.append(f"amount={amount}")
+    dest = item.get("beneficiaryAccountId") or item.get("beneficiaryId")
+    if dest:
+        parts.append(f"to={redact_account(str(dest))}")
+    reference = item.get("myReference") or item.get("theirReference")
+    if reference:
+        parts.append(f"reference={reference}")
+    return " ".join(parts)
+
+
+def _error_text(body: Any, raw: str) -> str:
+    """Short failure text for logs. Skips the rest of the response."""
+    text = ""
+    if isinstance(body, dict):
+        for source in (body, body.get("data") if isinstance(body.get("data"), dict) else {}):
+            for key in ("message", "errorMessage", "error", "detail"):
+                value = source.get(key)
+                if value:
+                    text = value if isinstance(value, str) else str(value)
+                    break
+            if text:
+                break
+    elif isinstance(body, str):
+        text = body
+    if not text:
+        text = raw or ""
+    text = " ".join(str(text).split())
+    if len(text) > 300:
+        return f"{text[:300]}..."
+    return text
 
 
 class InvestecService:
@@ -218,26 +248,22 @@ class InvestecService:
         except ValueError:
             body = response.text or None
 
-        is_write = method.upper() != "GET"
-        if is_write or not response.ok:
-            log_fn = logger.info if response.ok else logger.error
-            log_fn(
-                "Investec %s %s -> HTTP %s | request_body=%s | content_type=%s | "
-                "correlation_id=%s | response_headers=%s | response_body=%s",
+        if not response.ok:
+            correlation_id = (
+                response.headers.get("x-correlation-id")
+                or response.headers.get("X-Correlation-Id")
+                or response.headers.get("x-request-id")
+                or ""
+            )
+            summary = _write_summary(kwargs.get("json"))
+            logger.error(
+                "Investec %s %s -> HTTP %s correlation_id=%s%s error=%s",
                 method,
                 _redact_path(endpoint),
                 response.status_code,
-                _redact_payload(kwargs.get("json")),
-                response.headers.get("Content-Type"),
-                response.headers.get("x-correlation-id")
-                or response.headers.get("X-Correlation-Id")
-                or response.headers.get("x-request-id"),
-                {
-                    k: v
-                    for k, v in response.headers.items()
-                    if k.lower().startswith(("x-", "www-authenticate", "retry-after"))
-                },
-                (response.text or "")[:2000],
+                correlation_id,
+                f" {summary}" if summary else "",
+                _error_text(body, response.text or ""),
             )
         return response.status_code, body
 
