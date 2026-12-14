@@ -106,6 +106,8 @@ def configure_logging():
     logging.getLogger("googleapiclient.discovery_cache").setLevel(logging.ERROR)
     logging.getLogger("urllib3").setLevel(logging.WARNING)
     logging.getLogger("apscheduler").setLevel(logging.INFO)
+    # "executed successfully" is logged on every run, including idle jobs.
+    logging.getLogger("apscheduler.executors").setLevel(logging.WARNING)
 
     # Application-specific loggers
     logging.getLogger("app.routers").setLevel(logging.INFO)

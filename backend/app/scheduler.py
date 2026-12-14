@@ -289,7 +289,6 @@ async def expire_investec_approvals():
 
     job_name = "expire_investec_approvals"
     start = time.monotonic()
-    logger.info("Job started: %s", job_name, extra={"job": job_name})
 
     db: Session = SessionLocal()
     now = datetime.now(timezone.utc)
@@ -298,13 +297,21 @@ async def expire_investec_approvals():
         def edit_bubble(movement, state):
             movement_edit_bubble(db, movement, state)
 
-        expire_due_movements(db, now, edit_bubble)
-        duration_ms = int((time.monotonic() - start) * 1000)
-        logger.info(
-            "Job completed: %s",
-            job_name,
-            extra={"job": job_name, "duration_ms": duration_ms},
-        )
+        expired, failed = expire_due_movements(db, now, edit_bubble)
+        if expired or failed:
+            duration_ms = int((time.monotonic() - start) * 1000)
+            logger.info(
+                "Job completed: %s expired=%s failed=%s",
+                job_name,
+                expired,
+                failed,
+                extra={
+                    "job": job_name,
+                    "duration_ms": duration_ms,
+                    "expired": expired,
+                    "failed": failed,
+                },
+            )
     except Exception as e:
         logger.exception(
             "Job failed: %s: %s: %s",
@@ -439,10 +446,13 @@ def start_scheduler():
         replace_existing=True
     )
 
-    # Job 9: Expire Investec Telegram approvals every minute
+    # Job 9: Expire Investec Telegram approvals every 5 minutes.
+    # Pending approvals last 15 minutes, so this still closes them soon after
+    # they lapse. A stuck approved row (no Investec response for 2 minutes)
+    # is marked failed on the next run.
     scheduler.add_job(
         expire_investec_approvals,
-        trigger=IntervalTrigger(minutes=1),
+        trigger=IntervalTrigger(minutes=5),
         id='expire_investec_approvals',
         name='Expire Investec movement approvals',
         replace_existing=True,
@@ -459,7 +469,7 @@ def start_scheduler():
     logger.info("  - Investec account sync: every hour")
     logger.info("  - Investec transaction sync: every 15 minutes")
     logger.info("  - Sygnia account sync: daily at 05:00 SAST (03:00 UTC)")
-    logger.info("  - Investec approval expiry: every minute")
+    logger.info("  - Investec approval expiry: every 5 minutes")
 
 
 def stop_scheduler():
