@@ -225,12 +225,12 @@ export default function BudgetAnalysis() {
     const [loading, setLoading] = useState(true)
     const [budget, setBudget] = useState(null)
     const [transactions, setTransactions] = useState([])
-    const [primaryAccountId, setPrimaryAccountId] = useState(null)
     const [error, setError] = useState('')
     const [periodRange, setPeriodRange] = useState(null)
     const [selectedMonth, setSelectedMonth] = useState(null)
     const [currentPeriodKey, setCurrentPeriodKey] = useState(null)
     const [expandedCategory, setExpandedCategory] = useState(null)
+    const [expandedCreditId, setExpandedCreditId] = useState(null)
     const [showIdleCategories, setShowIdleCategories] = useState(false)
 
     const rememberCurrentPeriod = (year, month) => {
@@ -252,6 +252,7 @@ export default function BudgetAnalysis() {
             return
         }
         setExpandedCategory(null)
+        setExpandedCreditId(null)
         fetchData()
     }, [selectedMonth])
 
@@ -260,17 +261,15 @@ export default function BudgetAnalysis() {
         setError('')
         try {
             const [year, month] = selectedMonth.split('-').map(Number)
-            const [budgetResponse, periodResponse, accountsResponse] = await Promise.all([
+            const [budgetResponse, periodResponse] = await Promise.all([
                 axios.get('/api/budget/default_user', { params: { year, month } }),
                 axios.get(`/api/budget/period?year=${year}&month=${month}`),
-                axios.get('/api/investec/accounts').catch(() => ({ data: [] })),
             ])
             const { from_date: fromDate, to_date: toDate } = periodResponse.data
             const txns = await axios.get(`/api/investec/transactions?from_date=${fromDate}&to_date=${toDate}&limit=500`)
             setBudget(budgetResponse.data)
             setPeriodRange({ from_date: fromDate, to_date: toDate })
             setTransactions(txns.data)
-            setPrimaryAccountId((accountsResponse.data || []).find((account) => account.is_primary)?.id ?? null)
         } catch (err) {
             setError(err.response?.data?.detail || 'Failed to load data')
         } finally {
@@ -288,7 +287,7 @@ export default function BudgetAnalysis() {
         }
     }
 
-    const summary = buildBudgetAnalysis(budget, transactions, primaryAccountId)
+    const summary = buildBudgetAnalysis(budget, transactions)
     const usedPct = summary.available > 0 ? (summary.totalSpent / summary.available) * 100 : null
     const isOverspent = summary.remaining < 0
     const budgetUsedWidth = usedPct == null ? 0 : Math.min(100, usedPct)
@@ -673,7 +672,7 @@ export default function BudgetAnalysis() {
                     <div className="flex items-center gap-0.5">
                         <h2 className="text-lg font-semibold text-[var(--paper-ink)]">Credits</h2>
                         <InfoTip label="About credits">
-                            Refunds, reimbursements, and savings transfers that fund expenses. Routine transfers are not listed. Full means the credit is used up. Partial means some is still open. Unlinked means nothing is attached.
+                            Refunds, reimbursements, and transfer credits you have linked to an expense. Unlinked transfers between accounts are left out. Open a credit to see the expenses it covers. Only the linked amount of a transfer is added to Available.
                         </InfoTip>
                     </div>
                     {summary.credits.length > 0 && (
@@ -686,14 +685,19 @@ export default function BudgetAnalysis() {
                 </div>
                 {summary.credits.length === 0 ? (
                     <p className="px-5 py-8 text-sm text-[var(--paper-muted)] sm:px-6">
-                        No refunds, reimbursements, or savings funding in this period.
+                        No refunds, reimbursements, or linked savings funding in this period.
                     </p>
-                ) : summary.credits.map((credit) => (
-                    <article key={credit.id} className="border-b border-[var(--paper-line)] px-5 py-4 last:border-b-0 sm:px-6">
-                        <div className="flex items-baseline justify-between gap-4">
-                            <div className="min-w-0">
-                                <p className="truncate text-sm font-medium text-[var(--paper-ink)]">{credit.description}</p>
-                                <p className="text-xs text-[var(--paper-muted)]">
+                ) : summary.credits.map((credit) => {
+                    const canExpand = credit.expenses.length > 0
+                    const isOpen = expandedCreditId === credit.id
+                    const panelId = `credit-links-${credit.id}`
+                    const summaryLine = (
+                        <>
+                            <span className="min-w-0">
+                                <span className="block truncate text-sm font-medium text-[var(--paper-ink)]">
+                                    {credit.description}
+                                </span>
+                                <span className="block text-xs text-[var(--paper-muted)]">
                                     {formatTxnDate(credit.date)}
                                     {' · '}
                                     {CREDIT_KIND_LABELS[credit.kind]}
@@ -704,51 +708,80 @@ export default function BudgetAnalysis() {
                                             {' still open'}
                                         </>
                                     ) : null}
-                                </p>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-2.5">
-                                <span className={`inline-flex min-h-[22px] items-center rounded-full border border-[var(--paper-line)] bg-[var(--paper-canvas)] px-2 text-xs font-medium ${creditStatusClass(credit.status)}`}>
+                                </span>
+                            </span>
+                            <span className="flex shrink-0 items-center gap-2.5">
+                                <span className={`inline-flex min-h-[22px] items-center whitespace-nowrap rounded-full border border-[var(--paper-line)] bg-[var(--paper-canvas)] px-2 text-xs font-medium ${creditStatusClass(credit.status)}`}>
                                     {CREDIT_STATUS_LABELS[credit.status]}
                                 </span>
                                 <BlurredValue className={`text-sm ${paperMoney} text-[var(--paper-ink)]`}>
                                     {formatCurrency(credit.amount)}
                                 </BlurredValue>
-                            </div>
-                        </div>
-                        {credit.expenses.length > 0 && (
-                            <ul className="mt-2.5 space-y-2">
-                                {credit.expenses.map((expense) => (
-                                    <li key={expense.id} className="grid grid-cols-[1fr_auto] gap-3 border-l-2 border-[var(--paper-line)] py-1 pl-3 text-sm">
-                                        <div className="min-w-0">
-                                            <p className="truncate text-[var(--paper-ink)]">
-                                                {expense.description}
-                                                {expense.category ? (
-                                                    <span className="text-xs text-[var(--paper-muted)]">
-                                                        {' · '}
-                                                        {CATEGORY_LABELS[expense.category] || expense.category}
-                                                    </span>
-                                                ) : null}
-                                            </p>
-                                            <p className="text-xs text-[var(--paper-muted)]">
-                                                {expense.fullyCovered
-                                                    ? 'Fully covered'
-                                                    : expense.stillOpen != null
-                                                        ? <>
-                                                            <BlurredValue>{formatCurrency(expense.stillOpen)}</BlurredValue>
-                                                            {' still open'}
-                                                          </>
-                                                        : 'Linked from another period'}
-                                            </p>
-                                        </div>
-                                        <BlurredValue className={`text-sm ${paperMoney} text-[var(--paper-ink)]`}>
-                                            {formatCurrency(expense.linkAmount)} of {formatCurrency(expense.debitTotal)}
-                                        </BlurredValue>
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
-                    </article>
-                ))}
+                            </span>
+                        </>
+                    )
+                    return (
+                        <article key={credit.id} className="border-b border-[var(--paper-line)] last:border-b-0">
+                            {canExpand ? (
+                                <button
+                                    type="button"
+                                    className="flex min-h-11 w-full cursor-pointer items-center gap-2 px-3 py-3 text-left transition-colors hover:bg-[var(--paper-canvas)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--paper-accent)]/40 sm:px-4"
+                                    aria-expanded={isOpen}
+                                    aria-controls={panelId}
+                                    onClick={() => setExpandedCreditId(isOpen ? null : credit.id)}
+                                >
+                                    {isOpen ? (
+                                        <ChevronDown className="h-4 w-4 shrink-0 text-[var(--paper-muted)]" aria-hidden="true" />
+                                    ) : (
+                                        <ChevronRight className="h-4 w-4 shrink-0 text-[var(--paper-muted)]" aria-hidden="true" />
+                                    )}
+                                    <span className="flex min-w-0 flex-1 items-center justify-between gap-4">
+                                        {summaryLine}
+                                    </span>
+                                </button>
+                            ) : (
+                                <div className="flex min-h-11 items-center gap-2 px-3 py-3 sm:px-4">
+                                    <span className="inline-block w-4 shrink-0" aria-hidden="true" />
+                                    <span className="flex min-w-0 flex-1 items-center justify-between gap-4">
+                                        {summaryLine}
+                                    </span>
+                                </div>
+                            )}
+                            {canExpand && isOpen && (
+                                <ul id={panelId} className="space-y-2 px-5 pb-4 sm:px-6 sm:pl-12">
+                                    {credit.expenses.map((expense) => (
+                                        <li key={expense.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-l-2 border-[var(--paper-line)] py-1 pl-3 text-sm">
+                                            <div className="min-w-0">
+                                                <p className="truncate text-[var(--paper-ink)]">
+                                                    {expense.description}
+                                                    {expense.category ? (
+                                                        <span className="text-xs text-[var(--paper-muted)]">
+                                                            {' · '}
+                                                            {CATEGORY_LABELS[expense.category] || expense.category}
+                                                        </span>
+                                                    ) : null}
+                                                </p>
+                                                <p className="text-xs text-[var(--paper-muted)]">
+                                                    {expense.fullyCovered
+                                                        ? 'Fully covered'
+                                                        : expense.stillOpen != null
+                                                            ? <>
+                                                                <BlurredValue>{formatCurrency(expense.stillOpen)}</BlurredValue>
+                                                                {' still open'}
+                                                              </>
+                                                            : 'Linked from another period'}
+                                                </p>
+                                            </div>
+                                            <BlurredValue className={`whitespace-nowrap text-sm ${paperMoney} text-[var(--paper-ink)]`}>
+                                                {formatCurrency(expense.linkAmount)} of {formatCurrency(expense.debitTotal)}
+                                            </BlurredValue>
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                        </article>
+                    )
+                })}
             </PaperCard>
         </div>
     )
