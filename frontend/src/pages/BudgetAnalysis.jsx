@@ -1,15 +1,16 @@
-import { useState, useEffect, Fragment } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import axios from 'axios'
-import { AlertTriangle, ChevronDown, ChevronRight } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronRight, Info } from 'lucide-react'
 import BlurredValue from '../components/BlurredValue'
 import { useAuth } from '../context/AuthContext'
 import { formatCurrency, formatPercent } from '../utils/numberFormatting'
-import { Bar, BarChart, CartesianGrid, Cell, LabelList, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import { EARNINGS_CATEGORIES, EXPENSE_CATEGORIES, OFFSET_CATEGORIES, CATEGORY_LABELS } from '../utils/transactionCategories'
+import { Bar, BarChart, CartesianGrid, Cell, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { CATEGORY_LABELS, EXPENSE_CATEGORIES } from '../utils/transactionCategories'
 import { BankingLoading, BankingPageHeader } from '../components/BankingNav'
 import { PeriodSwitcher, monthKeyFromParts } from '../components/PeriodSwitcher'
 import { budgetPlanStatus } from '../utils/budgetPlanStatus'
+import { buildBudgetAnalysis, debitsForCategory } from '../utils/budgetAnalysisSummary'
 import {
     PAPER_BUDGET_COLORS,
     PAPER_CHART,
@@ -39,11 +40,28 @@ const SPEND_BREAKDOWN_COLORS = [
     PAPER_BUDGET_COLORS.Unallocated,
 ]
 
+const CREDIT_KIND_LABELS = {
+    refund: 'Refund',
+    reimbursements: 'Reimbursement',
+    transfers: 'Savings funding',
+}
+
+const CREDIT_STATUS_LABELS = {
+    full: 'Full',
+    partial: 'Partial',
+    unlinked: 'Unlinked',
+}
+
 function formatPeriodRange(fromDate, toDate) {
     const from = new Date(fromDate)
     const to = new Date(toDate)
     const opts = { day: 'numeric', month: 'short', year: 'numeric' }
     return `${from.toLocaleDateString('en-ZA', opts)} – ${to.toLocaleDateString('en-ZA', opts)}`
+}
+
+function formatTxnDate(value) {
+    if (!value) return '—'
+    return new Date(value).toLocaleDateString('en-ZA', { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
 function formatAxisRand(value) {
@@ -105,22 +123,18 @@ function PaceBar({ budgeted, actual }) {
     const budgetPct = Math.min(100, (budgeted / scale) * 100)
     const actualPct = Math.min(100, (actual / scale) * 100)
     const over = actual > budgeted && budgeted > 0
-    const unbudgeted = budgeted <= 0 && actual > 0
 
     return (
         <div className="mt-2 space-y-1" aria-hidden="true">
             <div className="h-1.5 overflow-hidden rounded-full bg-[var(--paper-line)]">
-                <div
-                    className="h-full rounded-full bg-[var(--paper-accent)]"
-                    style={{ width: `${budgetPct}%` }}
-                />
+                <div className="h-full rounded-full bg-[var(--paper-accent)]" style={{ width: `${budgetPct}%` }} />
             </div>
             <div className="h-1.5 overflow-hidden rounded-full bg-[var(--paper-line)]">
                 <div
                     className="h-full rounded-full"
                     style={{
                         width: `${actualPct}%`,
-                        background: over || unbudgeted ? 'var(--paper-brick)' : 'var(--paper-olive)',
+                        background: over ? 'var(--paper-brick)' : 'var(--paper-olive)',
                     }}
                 />
             </div>
@@ -128,17 +142,82 @@ function PaceBar({ budgeted, actual }) {
     )
 }
 
-function KpiCell({ label, value, hint, toneClass = 'text-[var(--paper-ink)]', children }) {
+function InfoTip({ label, align = 'start', children }) {
+    const [open, setOpen] = useState(false)
+    const ref = useRef(null)
+
+    useEffect(() => {
+        if (!open) return undefined
+        const onKey = (event) => {
+            if (event.key === 'Escape') setOpen(false)
+        }
+        const onPointer = (event) => {
+            if (!ref.current?.contains(event.target)) setOpen(false)
+        }
+        document.addEventListener('keydown', onKey)
+        document.addEventListener('click', onPointer)
+        return () => {
+            document.removeEventListener('keydown', onKey)
+            document.removeEventListener('click', onPointer)
+        }
+    }, [open])
+
+    return (
+        <span ref={ref} className={`group relative inline-flex ${open ? 'z-20' : ''}`}>
+            <button
+                type="button"
+                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40"
+                aria-label={label}
+                aria-expanded={open}
+                onClick={(event) => {
+                    event.stopPropagation()
+                    setOpen((current) => !current)
+                }}
+            >
+                <Info className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+            <span
+                role="tooltip"
+                className={[
+                    'absolute top-full z-30 mt-1.5 w-64 rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-2.5 py-2 text-left text-[13px] font-normal normal-case leading-snug tracking-normal text-[var(--paper-ink)] shadow-sm',
+                    align === 'end' ? 'right-0' : 'left-0',
+                    open ? 'block' : 'hidden group-hover:block group-focus-within:block',
+                ].join(' ')}
+            >
+                {children}
+            </span>
+        </span>
+    )
+}
+
+function Figure({ label, value, tip, align, href, toneClass = 'text-[var(--paper-ink)]', children }) {
+    const amount = (
+        <BlurredValue>
+            <p className={`mt-3 text-3xl ${paperMoney} ${toneClass}`}>{value}</p>
+        </BlurredValue>
+    )
     return (
         <div className="p-5 sm:p-6">
-            <p className={paperEyebrow}>{label}</p>
-            <BlurredValue>
-                <p className={`mt-3 text-3xl ${paperMoney} ${toneClass}`}>{value}</p>
-            </BlurredValue>
-            {hint ? <p className="mt-2 text-sm leading-relaxed text-[var(--paper-muted)]">{hint}</p> : null}
+            <div className="flex items-center gap-0.5">
+                <p className={paperEyebrow}>{label}</p>
+                <InfoTip label={`About ${label}`} align={align}>{tip}</InfoTip>
+            </div>
+            {href ? (
+                <Link
+                    to={href}
+                    className="block rounded-sm text-inherit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40"
+                >
+                    {amount}
+                </Link>
+            ) : amount}
             {children}
         </div>
     )
+}
+
+function creditStatusClass(status) {
+    if (status === 'full') return 'text-[var(--paper-olive)]'
+    return 'text-[var(--paper-brick)]'
 }
 
 export default function BudgetAnalysis() {
@@ -146,9 +225,9 @@ export default function BudgetAnalysis() {
     const [loading, setLoading] = useState(true)
     const [budget, setBudget] = useState(null)
     const [transactions, setTransactions] = useState([])
+    const [primaryAccountId, setPrimaryAccountId] = useState(null)
     const [error, setError] = useState('')
     const [periodRange, setPeriodRange] = useState(null)
-
     const [selectedMonth, setSelectedMonth] = useState(null)
     const [currentPeriodKey, setCurrentPeriodKey] = useState(null)
     const [expandedCategory, setExpandedCategory] = useState(null)
@@ -181,15 +260,17 @@ export default function BudgetAnalysis() {
         setError('')
         try {
             const [year, month] = selectedMonth.split('-').map(Number)
-            const budgetResponse = await axios.get('/api/budget/default_user', { params: { year, month } })
-            setBudget(budgetResponse.data)
-
-            const periodResponse = await axios.get(`/api/budget/period?year=${year}&month=${month}`)
+            const [budgetResponse, periodResponse, accountsResponse] = await Promise.all([
+                axios.get('/api/budget/default_user', { params: { year, month } }),
+                axios.get(`/api/budget/period?year=${year}&month=${month}`),
+                axios.get('/api/investec/accounts').catch(() => ({ data: [] })),
+            ])
             const { from_date: fromDate, to_date: toDate } = periodResponse.data
+            const txns = await axios.get(`/api/investec/transactions?from_date=${fromDate}&to_date=${toDate}&limit=500`)
+            setBudget(budgetResponse.data)
             setPeriodRange({ from_date: fromDate, to_date: toDate })
-
-            const txnResponse = await axios.get(`/api/investec/transactions?from_date=${fromDate}&to_date=${toDate}&limit=500`)
-            setTransactions(txnResponse.data)
+            setTransactions(txns.data)
+            setPrimaryAccountId((accountsResponse.data || []).find((account) => account.is_primary)?.id ?? null)
         } catch (err) {
             setError(err.response?.data?.detail || 'Failed to load data')
         } finally {
@@ -201,239 +282,62 @@ export default function BudgetAnalysis() {
         try {
             const response = await axios.get('/api/budget/period/current')
             setSelectedMonth(rememberCurrentPeriod(response.data.end_year, response.data.end_month))
-        } catch (err) {
+        } catch {
             const now = new Date()
             setSelectedMonth(rememberCurrentPeriod(now.getFullYear(), now.getMonth() + 1))
         }
     }
 
-    const SPEND_KEYS = [...EXPENSE_CATEGORIES, 'transfers', 'uncategorized']
+    const summary = buildBudgetAnalysis(budget, transactions, primaryAccountId)
+    const usedPct = summary.available > 0 ? (summary.totalSpent / summary.available) * 100 : null
+    const isOverspent = summary.remaining < 0
+    const budgetUsedWidth = usedPct == null ? 0 : Math.min(100, usedPct)
 
-    const aggregateSpending = (txns) => {
-        const spending = { income: 0 }
-        SPEND_KEYS.forEach(k => { spending[k] = 0 })
-
-        txns.forEach(txn => {
-            if (!txn.category) {
-                if (txn.transaction_type === 'DEBIT') {
-                    spending.uncategorized += Math.abs(txn.amount)
-                }
-            } else if (EARNINGS_CATEGORIES.includes(txn.category)) {
-                if (txn.transaction_type === 'CREDIT') {
-                    spending.income += txn.amount
-                }
-            } else if (spending.hasOwnProperty(txn.category)) {
-                if (txn.transaction_type === 'DEBIT') {
-                    spending[txn.category] += Math.abs(txn.amount)
-                }
-            }
-        })
-
-        const categoryOffsets = {}
-        txns.forEach(txn => {
-            if (txn.transaction_type !== 'DEBIT' || !txn.linked_credits?.length || !txn.category) {
-                return
-            }
-            if (!EXPENSE_CATEGORIES.includes(txn.category)) {
-                return
-            }
-            const offset = txn.linked_credits.reduce((sum, link) => sum + link.link_amount, 0)
-            categoryOffsets[txn.category] = (categoryOffsets[txn.category] || 0) + offset
-        })
-
-        Object.entries(categoryOffsets).forEach(([category, offset]) => {
-            if (spending[category] !== undefined) {
-                spending[category] = Math.max(0, spending[category] - offset)
-            }
-        })
-
-        return spending
-    }
-
-    const computeOffsetTotals = (txns) => {
-        const allocatedByCreditId = {}
-        const loadedDebitIds = new Set(
-            txns.filter(t => t.transaction_type === 'DEBIT').map(t => t.id)
-        )
-        let linkedRefundReimbursementOffsetTotal = 0
-        let linkedSavingsFundingTotal = 0
-
-        const addLinkedAmount = (amount, creditCategory) => {
-            if (creditCategory === 'transfers') {
-                linkedSavingsFundingTotal += amount
-            } else {
-                linkedRefundReimbursementOffsetTotal += amount
-            }
-        }
-
-        txns.forEach(txn => {
-            txn.linked_credits?.forEach(link => {
-                allocatedByCreditId[link.transaction_id] =
-                    (allocatedByCreditId[link.transaction_id] || 0) + link.link_amount
-                addLinkedAmount(link.link_amount, link.category)
-            })
-            txn.linked_debits?.forEach(link => {
-                if (!loadedDebitIds.has(link.transaction_id)) {
-                    addLinkedAmount(link.link_amount, txn.category)
-                }
-            })
-        })
-
-        let unlinkedRefundTotal = 0
-        let unlinkedReimbursementTotal = 0
-        let reimbursementsTotal = 0
-
-        txns.forEach(txn => {
-            if (txn.transaction_type !== 'CREDIT' || !OFFSET_CATEGORIES.includes(txn.category)) {
-                return
-            }
-            const amount = Math.abs(txn.amount)
-            if (txn.category === 'reimbursements') {
-                reimbursementsTotal += amount
-            }
-            const allocated = txn.linked_debits?.length
-                ? txn.linked_debits.reduce((sum, link) => sum + link.link_amount, 0)
-                : (allocatedByCreditId[txn.id] || 0)
-            const unallocated = amount - allocated
-            if (unallocated <= 0.009) {
-                return
-            }
-            if (txn.category === 'refund') {
-                unlinkedRefundTotal += unallocated
-            } else if (txn.category === 'reimbursements') {
-                unlinkedReimbursementTotal += unallocated
-            }
-        })
-
-        return {
-            unlinkedRefundTotal,
-            unlinkedReimbursementTotal,
-            unlinkedOffsetTotal: unlinkedRefundTotal + unlinkedReimbursementTotal,
-            linkedOffsetTotal: linkedRefundReimbursementOffsetTotal + linkedSavingsFundingTotal,
-            linkedRefundReimbursementOffsetTotal,
-            linkedSavingsFundingTotal,
-            reimbursementsTotal,
-        }
-    }
-
-    const mapBudgetedAmounts = () => {
-        const monthly = {}
-        SPEND_KEYS.forEach(k => { monthly[k] = 0 })
-
-        if (!budget) return monthly
-
-        const allItems = [...(budget.needs || []), ...(budget.wants || []), ...(budget.savings || [])].filter(item => !item.excluded)
-        allItems.forEach(item => {
-            const cat = item.transaction_category || 'uncategorized'
-            if (Object.prototype.hasOwnProperty.call(monthly, cat)) {
-                monthly[cat] += item.amount || 0
-            }
-        })
-
-        return monthly
-    }
-
-    const getTransactionsForCategory = (categoryKey, txns = transactions) => {
-        return txns
-            .filter(txn => {
-                if (categoryKey === 'uncategorized') {
-                    return !txn.category && txn.transaction_type === 'DEBIT'
-                }
-                return txn.category === categoryKey && txn.transaction_type === 'DEBIT'
-            })
-            .sort((a, b) => {
-                const da = a.transaction_date ? new Date(a.transaction_date) : new Date(0)
-                const db = b.transaction_date ? new Date(b.transaction_date) : new Date(0)
-                return db - da
-            })
-    }
-
-    const actualSpending = aggregateSpending(transactions)
-    const monthlyBudget = mapBudgetedAmounts()
-
-    const monthlySlugs = [...EXPENSE_CATEGORIES, 'uncategorized']
-
-    const totalBudgeted = monthlySlugs.reduce((sum, s) => sum + monthlyBudget[s], 0) - monthlyBudget.uncategorized
-    const totalSpent = monthlySlugs.reduce((sum, s) => sum + actualSpending[s], 0)
-
-    const {
-        unlinkedOffsetTotal,
-        linkedOffsetTotal,
-        linkedRefundReimbursementOffsetTotal,
-        linkedSavingsFundingTotal,
-        reimbursementsTotal,
-    } = computeOffsetTotals(transactions)
-
-    const totalBudgetedDisplay = totalBudgeted + unlinkedOffsetTotal
-    const varianceDisplay = totalBudgetedDisplay - totalSpent
-    const isOverspent = varianceDisplay < 0
-    const spendOfBudgetPct = totalBudgetedDisplay > 0 ? (totalSpent / totalBudgetedDisplay) * 100 : null
-    const budgetUsedWidth = spendOfBudgetPct == null ? 0 : Math.min(100, spendOfBudgetPct)
-
-    const comparisonData = monthlySlugs.map(category => ({
+    const comparisonData = EXPENSE_CATEGORIES.map((category) => ({
         category: CATEGORY_LABELS[category] || category,
         key: category,
-        budgeted: monthlyBudget[category],
-        actual: actualSpending[category],
-        variance: monthlyBudget[category] - actualSpending[category]
+        budgeted: summary.monthly[category] || 0,
+        spent: summary.netByCategory[category] || 0,
+        left: (summary.monthly[category] || 0) - (summary.netByCategory[category] || 0),
     }))
 
     const sortComparison = (a, b) => {
-        const aOver = a.variance < 0 ? 0 : 1
-        const bOver = b.variance < 0 ? 0 : 1
+        const aOver = a.left < 0 ? 0 : 1
+        const bOver = b.left < 0 ? 0 : 1
         if (aOver !== bOver) return aOver - bOver
-        return b.actual - a.actual || b.budgeted - a.budgeted
+        return b.spent - a.spent || b.budgeted - a.budgeted
     }
 
-    const activeRows = comparisonData.filter((row) => row.budgeted > 0 || row.actual > 0).sort(sortComparison)
-    const idleRows = comparisonData.filter((row) => row.budgeted <= 0 && row.actual <= 0)
+    const activeRows = comparisonData.filter((row) => row.budgeted > 0).sort(sortComparison)
+    const idleRows = comparisonData.filter((row) => row.budgeted <= 0 && row.spent <= 0 && !(summary.grossByCategory[row.key] > 0))
     const visibleRows = showIdleCategories ? [...activeRows, ...idleRows] : activeRows
 
-    const pieData = [...EXPENSE_CATEGORIES, 'uncategorized']
-        .map(category => ({
-            name: CATEGORY_LABELS[category] || category,
-            key: category,
-            value: actualSpending[category]
+    const breakdown = Object.entries(summary.grossByCategory)
+        .filter(([, value]) => value > 0)
+        .map(([key, value]) => ({
+            key,
+            name: CATEGORY_LABELS[key] || key,
+            value,
         }))
-        .filter(item => item.value > 0)
         .sort((a, b) => b.value - a.value)
-
-    const pieTotal = pieData.reduce((sum, item) => sum + item.value, 0)
-    const pieChartData = pieData.map((item, index) => ({
+    const breakdownTotal = breakdown.reduce((sum, item) => sum + item.value, 0)
+    const breakdownChart = breakdown.map((item, index) => ({
         ...item,
-        total: pieTotal,
-        percentage: pieTotal === 0 ? 0 : (item.value / pieTotal) * 100,
+        percentage: breakdownTotal === 0 ? 0 : (item.value / breakdownTotal) * 100,
         color: item.key === 'uncategorized'
             ? 'var(--paper-brick)'
             : SPEND_BREAKDOWN_COLORS[index % SPEND_BREAKDOWN_COLORS.length],
     }))
 
-    const uncategorizedSpend = actualSpending.uncategorized || 0
-    const uncategorizedShare = totalSpent > 0 ? (uncategorizedSpend / totalSpent) * 100 : 0
+    const uncategorizedSpend = summary.grossByCategory.uncategorized || 0
+    const uncategorizedShare = summary.totalSpent > 0 ? (uncategorizedSpend / summary.totalSpent) * 100 : 0
 
-    const budgetedHint = (() => {
-        if (unlinkedOffsetTotal <= 0 && reimbursementsTotal <= 0) {
-            return 'Monthly pots for this period'
-        }
-        return (
-            <>
-                Includes{' '}
-                {unlinkedOffsetTotal > 0 && (
-                    <>
-                        <BlurredValue>{formatCurrency(unlinkedOffsetTotal)}</BlurredValue>
-                        {' '}from unlinked refunds/reimbursements
-                    </>
-                )}
-                {unlinkedOffsetTotal > 0 && reimbursementsTotal > 0 ? ' · ' : null}
-                {reimbursementsTotal > 0 && (
-                    <>
-                        <BlurredValue>{formatCurrency(reimbursementsTotal)}</BlurredValue>
-                        {' '}reimbursements (not earnings)
-                    </>
-                )}
-            </>
-        )
-    })()
+    const availableTip = [
+        `Budgeted ${formatCurrency(summary.budgeted)}`,
+        summary.refunds > 0 ? `refunds ${formatCurrency(summary.refunds)}` : null,
+        summary.reimbursements > 0 ? `reimbursements ${formatCurrency(summary.reimbursements)}` : null,
+        summary.savingsFunding > 0 ? `savings funding ${formatCurrency(summary.savingsFunding)}` : null,
+    ].filter(Boolean).join(' + ')
 
     const periodActions = selectedMonth ? (
         <PeriodSwitcher
@@ -455,7 +359,7 @@ export default function BudgetAnalysis() {
     }
 
     const renderComparisonRow = (row) => {
-        const categoryTxns = getTransactionsForCategory(row.key)
+        const categoryTxns = debitsForCategory(transactions, row.key)
         const hasTransactions = categoryTxns.length > 0
         const isExpanded = expandedCategory === row.key
 
@@ -483,45 +387,58 @@ export default function BudgetAnalysis() {
                     </td>
                     <td className="min-w-[11rem] px-4 py-3.5">
                         <p className="text-sm font-medium text-[var(--paper-ink)]">{row.category}</p>
-                        <PaceBar budgeted={row.budgeted} actual={row.actual} />
+                        <PaceBar budgeted={row.budgeted} actual={row.spent} />
                     </td>
                     <td className="px-4 py-3.5 text-right text-sm tabular-nums text-[var(--paper-muted)]">
                         <BlurredValue>{formatCurrency(row.budgeted)}</BlurredValue>
                     </td>
                     <td className="px-4 py-3.5 text-right text-sm font-semibold tabular-nums text-[var(--paper-ink)]">
-                        <BlurredValue>{formatCurrency(row.actual)}</BlurredValue>
+                        <BlurredValue>{formatCurrency(row.spent)}</BlurredValue>
                     </td>
-                    <td className={`px-4 py-3.5 text-right text-sm font-semibold tabular-nums ${paperMoneyTone(row.variance)}`}>
-                        {row.variance > 0 ? '+' : ''}
-                        <BlurredValue>{formatCurrency(row.variance)}</BlurredValue>
+                    <td className={`px-4 py-3.5 text-right text-sm font-semibold tabular-nums ${paperMoneyTone(row.left)}`}>
+                        {row.left > 0 ? '+' : ''}
+                        <BlurredValue>{formatCurrency(row.left)}</BlurredValue>
                     </td>
                 </tr>
                 {isExpanded && (
-                    <tr key={`${row.key}-expanded`} className="bg-[var(--paper-canvas)]/40">
+                    <tr className="bg-[var(--paper-canvas)]/40">
                         <td colSpan={5} className="px-4 py-3 sm:px-6">
                             <div className="border-l-2 border-[var(--paper-line)] pl-4 sm:pl-6">
                                 <p className="mb-2 text-xs text-[var(--paper-muted)]">
                                     {categoryTxns.length} transaction{categoryTxns.length !== 1 ? 's' : ''}
                                 </p>
                                 <div className={`max-h-48 overflow-y-auto ${paperDivider}`}>
-                                    {categoryTxns.map((txn) => (
-                                        <div
-                                            key={txn.id}
-                                            className="grid grid-cols-[5.5rem_1fr_auto] items-baseline gap-4 py-2.5"
-                                        >
-                                            <span className="shrink-0 text-xs tabular-nums text-[var(--paper-muted)]">
-                                                {txn.transaction_date
-                                                    ? new Date(txn.transaction_date).toLocaleDateString('en-ZA', { day: 'numeric', month: 'short', year: 'numeric' })
-                                                    : '—'}
-                                            </span>
-                                            <span className="min-w-0 truncate text-sm text-[var(--paper-ink)]" title={txn.description}>
-                                                {txn.description || '—'}
-                                            </span>
-                                            <BlurredValue className={`shrink-0 text-sm tabular-nums text-[var(--paper-ink)] ${paperMoney}`}>
-                                                {formatCurrency(Math.abs(txn.amount))}
-                                            </BlurredValue>
-                                        </div>
-                                    ))}
+                                    {categoryTxns.map((txn) => {
+                                        const links = txn.linked_credits || []
+                                        const gross = Math.abs(Number(txn.amount) || 0)
+                                        const linked = links.reduce((sum, link) => sum + (Number(link.link_amount) || 0), 0)
+                                        const fullyCovered = links.length > 0 && linked + 0.009 >= gross
+                                        return (
+                                            <div
+                                                key={txn.id}
+                                                className="grid grid-cols-[5.5rem_1fr_auto] items-baseline gap-4 py-2.5"
+                                            >
+                                                <span className="shrink-0 text-xs tabular-nums text-[var(--paper-muted)]">
+                                                    {formatTxnDate(txn.transaction_date)}
+                                                </span>
+                                                <span className="min-w-0 text-sm text-[var(--paper-ink)]">
+                                                    <span className="block truncate" title={txn.description}>{txn.description || '—'}</span>
+                                                    {links.length > 0 && (
+                                                        <span className="mt-0.5 block text-xs text-[var(--paper-muted)]">
+                                                            {links.map((link) => link.description || 'Credit').join(', ')}
+                                                            {' · '}
+                                                            <BlurredValue>{formatCurrency(linked)}</BlurredValue>
+                                                            {' linked'}
+                                                            {fullyCovered ? ' · Fully covered' : ''}
+                                                        </span>
+                                                    )}
+                                                </span>
+                                                <BlurredValue className={`shrink-0 text-sm tabular-nums text-[var(--paper-ink)] ${paperMoney}`}>
+                                                    {formatCurrency(gross)}
+                                                </BlurredValue>
+                                            </div>
+                                        )
+                                    })}
                                 </div>
                             </div>
                         </td>
@@ -570,78 +487,76 @@ export default function BudgetAnalysis() {
                 </PaperCard>
             )}
 
-            <PaperCard className="overflow-hidden">
-                <div className="grid grid-cols-1 divide-y divide-[var(--paper-line)] md:grid-cols-3 md:divide-x md:divide-y-0">
-                    <KpiCell
-                        label="Total budgeted"
-                        value={formatCurrency(totalBudgetedDisplay)}
-                        hint={budgetedHint}
-                    />
-                    <KpiCell
-                        label="Total spent"
-                        value={formatCurrency(totalSpent)}
-                        hint={
-                            linkedRefundReimbursementOffsetTotal > 0 || linkedSavingsFundingTotal > 0 ? (
-                                <>
-                                    {linkedRefundReimbursementOffsetTotal > 0 && (
-                                        <>
-                                            <BlurredValue>
-                                                {formatCurrency(linkedRefundReimbursementOffsetTotal)}
-                                            </BlurredValue>
-                                            {' '}offset by linked refunds/reimbursements
-                                        </>
-                                    )}
-                                    {linkedRefundReimbursementOffsetTotal > 0 && linkedSavingsFundingTotal > 0
-                                        ? ' · '
-                                        : null}
-                                    {linkedSavingsFundingTotal > 0 && (
-                                        <>
-                                            <BlurredValue>
-                                                {formatCurrency(linkedSavingsFundingTotal)}
-                                            </BlurredValue>
-                                            {' '}funded from savings
-                                        </>
-                                    )}
-                                </>
-                            ) : spendOfBudgetPct != null ? (
-                                `${formatPercent(spendOfBudgetPct, { minimumFractionDigits: 0, maximumFractionDigits: 0 })} of budget`
-                            ) : (
-                                'Debits in this period'
-                            )
-                        }
-                    />
-                    <KpiCell
-                        label={isOverspent ? 'Overspent' : 'Remaining'}
-                        value={formatCurrency(Math.abs(varianceDisplay))}
-                        toneClass={isOverspent ? paperMoneyTone(-1) : 'text-[var(--paper-ink)]'}
-                        hint={
-                            isOverspent
-                                ? 'Spend is above the monthly budget'
-                                : 'Left against the monthly budget'
-                        }
-                    >
-                        {totalBudgetedDisplay > 0 ? (
-                            <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-[var(--paper-line)]" aria-hidden="true">
+            <section>
+                <p className="mb-2 text-xs font-medium uppercase tracking-[0.12em] text-[var(--paper-muted)]">Plan</p>
+                <PaperCard>
+                    <div className="grid grid-cols-1 divide-y divide-[var(--paper-line)] md:grid-cols-2 md:divide-x md:divide-y-0">
+                        <Figure
+                            label="Budgeted"
+                            href="/budget"
+                            value={formatCurrency(summary.budgeted)}
+                            tip="Monthly pots for this period. Lines marked excluded on the Budget page are left out. Opens the Budget page."
+                        />
+                        <Figure
+                            label="Spent in the budget"
+                            align="end"
+                            value={formatCurrency(summary.spentInBudget)}
+                            tip="Net spend in those categories, after linked refunds, reimbursements, and savings transfers."
+                        />
+                    </div>
+                </PaperCard>
+            </section>
+
+            <section>
+                <p className="mb-2 text-xs font-medium uppercase tracking-[0.12em] text-[var(--paper-muted)]">Cash</p>
+                <PaperCard>
+                    <div className="grid grid-cols-1 divide-y divide-[var(--paper-line)] md:grid-cols-3 md:divide-x md:divide-y-0">
+                        <Figure
+                            label="Available"
+                            value={formatCurrency(summary.available)}
+                            tip={availableTip}
+                        />
+                        <Figure
+                            label="Total spent"
+                            value={formatCurrency(summary.totalSpent)}
+                            tip="Gross expense debits, including uncategorised and unbudgeted spend, before linked credits are removed. Internal transfers and non-budgeted savings or loan moves are left out."
+                        />
+                        <Figure
+                            label="Remaining"
+                            align="end"
+                            value={formatCurrency(summary.remaining)}
+                            toneClass={isOverspent ? paperMoneyTone(-1) : 'text-[var(--paper-ink)]'}
+                            tip={usedPct == null
+                                ? 'Available minus total spent.'
+                                : `Available minus total spent. ${formatPercent(usedPct, { minimumFractionDigits: 0, maximumFractionDigits: 0 })} of available money used.`}
+                        >
+                            {summary.available > 0 ? (
                                 <div
-                                    className="h-full rounded-full"
-                                    style={{
-                                        width: `${budgetUsedWidth}%`,
-                                        background: isOverspent ? 'var(--paper-brick)' : 'var(--paper-olive)',
-                                    }}
-                                />
-                            </div>
-                        ) : null}
-                    </KpiCell>
-                </div>
-            </PaperCard>
+                                    className="mt-4 h-1.5 overflow-hidden rounded-full bg-[var(--paper-line)]"
+                                    role="img"
+                                    aria-label={usedPct == null ? 'No budget available' : `${Math.round(usedPct)} percent of available money used`}
+                                >
+                                    <div
+                                        className="h-full rounded-full"
+                                        style={{
+                                            width: `${budgetUsedWidth}%`,
+                                            background: isOverspent ? 'var(--paper-brick)' : 'var(--paper-olive)',
+                                        }}
+                                    />
+                                </div>
+                            ) : null}
+                        </Figure>
+                    </div>
+                </PaperCard>
+            </section>
 
             <PaperCard className="overflow-hidden">
-                <div className="flex flex-col gap-3 border-b border-[var(--paper-line)] px-5 py-4 sm:flex-row sm:items-end sm:justify-between sm:px-6">
-                    <div>
+                <div className="flex flex-col gap-3 border-b border-[var(--paper-line)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+                    <div className="flex items-center gap-0.5">
                         <h2 className="text-lg font-semibold text-[var(--paper-ink)]">Monthly comparison</h2>
-                        <p className="mt-1 text-sm text-[var(--paper-muted)]">
-                            Budgeted vs actual by category. Bars are budget (top) and spend (bottom).
-                        </p>
+                        <InfoTip label="About monthly comparison">
+                            Budgeted against net spend. The top bar is the pot and the lower bar is spent. Uncategorised and unbudgeted expenses are in Total spent and the breakdown, not in this table.
+                        </InfoTip>
                     </div>
                     {idleRows.length > 0 ? (
                         <button
@@ -655,7 +570,7 @@ export default function BudgetAnalysis() {
                 </div>
                 {visibleRows.length === 0 ? (
                     <p className="px-5 py-10 text-sm text-[var(--paper-muted)] sm:px-6">
-                        No budgeted amounts or spend in this period.
+                        No budgeted amounts in this period.
                     </p>
                 ) : (
                     <div className="overflow-x-auto">
@@ -670,10 +585,10 @@ export default function BudgetAnalysis() {
                                         Budgeted
                                     </th>
                                     <th className="px-4 py-3 text-right text-xs font-medium uppercase tracking-[0.12em] text-[var(--paper-muted)]">
-                                        Actual
+                                        Spent
                                     </th>
                                     <th className="px-4 py-3 text-right text-xs font-medium uppercase tracking-[0.12em] text-[var(--paper-muted)]">
-                                        Remaining
+                                        Left
                                     </th>
                                 </tr>
                             </thead>
@@ -685,103 +600,30 @@ export default function BudgetAnalysis() {
                 )}
             </PaperCard>
 
-            <PaperCard className={`p-5 sm:p-6 ${blurSensitiveValues ? 'blur-[5px] select-none' : ''}`}>
-                <h2 className="text-lg font-semibold text-[var(--paper-ink)]">Budgeted vs actual</h2>
-                <p className="mt-1 text-sm text-[var(--paper-muted)]">
-                    Categories with a budget or spend this period.
-                </p>
-                {activeRows.length > 0 ? (
-                    <div className="mt-4" style={{ height: Math.max(320, activeRows.length * 44 + 56) }}>
-                        <ResponsiveContainer width="100%" height="100%">
-                            <BarChart
-                                data={activeRows}
-                                layout="vertical"
-                                margin={{ top: 8, right: 24, left: 8, bottom: 8 }}
-                                barCategoryGap="22%"
-                                barGap={4}
-                            >
-                                <CartesianGrid
-                                    horizontal={false}
-                                    stroke="var(--paper-line)"
-                                    strokeDasharray="3 6"
-                                />
-                                <XAxis
-                                    type="number"
-                                    axisLine={false}
-                                    tickLine={false}
-                                    tick={{ fill: 'var(--paper-muted)', fontSize: 12 }}
-                                    tickFormatter={formatAxisRand}
-                                />
-                                <YAxis
-                                    type="category"
-                                    dataKey="category"
-                                    width={128}
-                                    interval={0}
-                                    axisLine={false}
-                                    tickLine={false}
-                                    tick={<CategoryTick />}
-                                />
-                                <Tooltip
-                                    content={<PaperChartTooltip />}
-                                    cursor={{ fill: 'rgba(139,94,52,0.06)' }}
-                                    wrapperStyle={{ outline: 'none' }}
-                                />
-                                <Legend
-                                    verticalAlign="top"
-                                    align="right"
-                                    iconType="circle"
-                                    iconSize={8}
-                                    wrapperStyle={{ fontSize: 12, color: 'var(--paper-muted)', paddingBottom: 12 }}
-                                />
-                                <Bar
-                                    dataKey="budgeted"
-                                    name="Budgeted"
-                                    fill={PAPER_BUDGET_COLORS.Needs}
-                                    radius={[0, 4, 4, 0]}
-                                    maxBarSize={14}
-                                />
-                                <Bar
-                                    dataKey="actual"
-                                    name="Actual"
-                                    fill={PAPER_BUDGET_COLORS.Savings}
-                                    radius={[0, 4, 4, 0]}
-                                    maxBarSize={14}
-                                />
-                            </BarChart>
-                        </ResponsiveContainer>
+            <PaperCard className={`overflow-hidden p-5 sm:p-6 ${blurSensitiveValues ? 'blur-[5px] select-none' : ''}`}>
+                <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-0.5">
+                        <h2 className="text-lg font-semibold text-[var(--paper-ink)]">Spending breakdown</h2>
+                        <InfoTip label="About spending breakdown">
+                            Share of total spent this period. Same expenses as the Total spent figure.
+                        </InfoTip>
                     </div>
-                ) : (
-                    <p className="mt-8 text-sm text-[var(--paper-muted)]">Nothing to chart for this period.</p>
-                )}
-            </PaperCard>
-
-            <PaperCard className={`p-5 sm:p-6 ${blurSensitiveValues ? 'blur-[5px] select-none' : ''}`}>
-                <h2 className="text-lg font-semibold text-[var(--paper-ink)]">Spending breakdown</h2>
-                <p className="mt-1 text-sm text-[var(--paper-muted)]">
-                    {pieChartData.length > 0 ? (
-                        <>
-                            Share of spend this period
-                            {' · '}
-                            <BlurredValue>{formatCurrency(pieTotal)}</BlurredValue>
-                        </>
-                    ) : (
-                        'Share of all spend this period.'
-                    )}
-                </p>
-                {pieChartData.length > 0 ? (
-                    <div className="mt-4" style={{ height: Math.max(240, pieChartData.length * 52 + 40) }}>
+                    {breakdownTotal > 0 ? (
+                        <BlurredValue className={`text-sm ${paperMoney} text-[var(--paper-ink)]`}>
+                            {formatCurrency(breakdownTotal)}
+                        </BlurredValue>
+                    ) : null}
+                </div>
+                {breakdownChart.length > 0 ? (
+                    <div className="mt-4" style={{ height: Math.max(240, breakdownChart.length * 52 + 40) }}>
                         <ResponsiveContainer width="100%" height="100%">
                             <BarChart
-                                data={pieChartData}
+                                data={breakdownChart}
                                 layout="vertical"
                                 margin={{ top: 8, right: 72, left: 8, bottom: 8 }}
                                 barCategoryGap="28%"
                             >
-                                <CartesianGrid
-                                    horizontal={false}
-                                    stroke="var(--paper-line)"
-                                    strokeDasharray="3 6"
-                                />
+                                <CartesianGrid horizontal={false} stroke="var(--paper-line)" strokeDasharray="3 6" />
                                 <XAxis
                                     type="number"
                                     axisLine={false}
@@ -804,7 +646,7 @@ export default function BudgetAnalysis() {
                                     wrapperStyle={{ outline: 'none' }}
                                 />
                                 <Bar dataKey="value" name="Spend" radius={[0, 6, 6, 0]} maxBarSize={22}>
-                                    {pieChartData.map((item) => (
+                                    {breakdownChart.map((item) => (
                                         <Cell key={item.key} fill={item.color} />
                                     ))}
                                     <LabelList
@@ -824,6 +666,89 @@ export default function BudgetAnalysis() {
                 ) : (
                     <p className="mt-8 text-sm text-[var(--paper-muted)]">No spending data for this period.</p>
                 )}
+            </PaperCard>
+
+            <PaperCard>
+                <div className="border-b border-[var(--paper-line)] px-5 py-4 sm:px-6">
+                    <div className="flex items-center gap-0.5">
+                        <h2 className="text-lg font-semibold text-[var(--paper-ink)]">Credits</h2>
+                        <InfoTip label="About credits">
+                            Refunds, reimbursements, and savings transfers that fund expenses. Routine transfers are not listed. Full means the credit is used up. Partial means some is still open. Unlinked means nothing is attached.
+                        </InfoTip>
+                    </div>
+                    {summary.credits.length > 0 && (
+                        <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-sm text-[var(--paper-muted)]">
+                            <span>Received <BlurredValue className={`text-[var(--paper-ink)] ${paperMoney}`}>{formatCurrency(summary.creditsReceived)}</BlurredValue></span>
+                            <span>Linked <BlurredValue className={`text-[var(--paper-ink)] ${paperMoney}`}>{formatCurrency(summary.linkedTotal)}</BlurredValue></span>
+                            <span>Still open <BlurredValue className={`text-[var(--paper-ink)] ${paperMoney}`}>{formatCurrency(summary.creditsOpen)}</BlurredValue></span>
+                        </div>
+                    )}
+                </div>
+                {summary.credits.length === 0 ? (
+                    <p className="px-5 py-8 text-sm text-[var(--paper-muted)] sm:px-6">
+                        No refunds, reimbursements, or savings funding in this period.
+                    </p>
+                ) : summary.credits.map((credit) => (
+                    <article key={credit.id} className="border-b border-[var(--paper-line)] px-5 py-4 last:border-b-0 sm:px-6">
+                        <div className="flex items-baseline justify-between gap-4">
+                            <div className="min-w-0">
+                                <p className="truncate text-sm font-medium text-[var(--paper-ink)]">{credit.description}</p>
+                                <p className="text-xs text-[var(--paper-muted)]">
+                                    {formatTxnDate(credit.date)}
+                                    {' · '}
+                                    {CREDIT_KIND_LABELS[credit.kind]}
+                                    {credit.status === 'partial' ? (
+                                        <>
+                                            {' · '}
+                                            <BlurredValue>{formatCurrency(credit.stillOpen)}</BlurredValue>
+                                            {' still open'}
+                                        </>
+                                    ) : null}
+                                </p>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2.5">
+                                <span className={`inline-flex min-h-[22px] items-center rounded-full border border-[var(--paper-line)] bg-[var(--paper-canvas)] px-2 text-xs font-medium ${creditStatusClass(credit.status)}`}>
+                                    {CREDIT_STATUS_LABELS[credit.status]}
+                                </span>
+                                <BlurredValue className={`text-sm ${paperMoney} text-[var(--paper-ink)]`}>
+                                    {formatCurrency(credit.amount)}
+                                </BlurredValue>
+                            </div>
+                        </div>
+                        {credit.expenses.length > 0 && (
+                            <ul className="mt-2.5 space-y-2">
+                                {credit.expenses.map((expense) => (
+                                    <li key={expense.id} className="grid grid-cols-[1fr_auto] gap-3 border-l-2 border-[var(--paper-line)] py-1 pl-3 text-sm">
+                                        <div className="min-w-0">
+                                            <p className="truncate text-[var(--paper-ink)]">
+                                                {expense.description}
+                                                {expense.category ? (
+                                                    <span className="text-xs text-[var(--paper-muted)]">
+                                                        {' · '}
+                                                        {CATEGORY_LABELS[expense.category] || expense.category}
+                                                    </span>
+                                                ) : null}
+                                            </p>
+                                            <p className="text-xs text-[var(--paper-muted)]">
+                                                {expense.fullyCovered
+                                                    ? 'Fully covered'
+                                                    : expense.stillOpen != null
+                                                        ? <>
+                                                            <BlurredValue>{formatCurrency(expense.stillOpen)}</BlurredValue>
+                                                            {' still open'}
+                                                          </>
+                                                        : 'Linked from another period'}
+                                            </p>
+                                        </div>
+                                        <BlurredValue className={`text-sm ${paperMoney} text-[var(--paper-ink)]`}>
+                                            {formatCurrency(expense.linkAmount)} of {formatCurrency(expense.debitTotal)}
+                                        </BlurredValue>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                    </article>
+                ))}
             </PaperCard>
         </div>
     )
