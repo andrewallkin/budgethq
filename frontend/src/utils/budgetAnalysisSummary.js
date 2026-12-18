@@ -1,8 +1,4 @@
 import { EXPENSE_CATEGORIES } from './transactionCategories'
-import {
-    isEligibleSavingsFundingTransfer,
-    isRoutineNonLinkableTransferDescription,
-} from './transactionLinkEligibility'
 
 const EPSILON = 0.009
 const SAVINGS_OR_LOAN = new Set(['savings', 'loan_repayment'])
@@ -51,13 +47,11 @@ function countsTowardTotalSpent(txn, monthly) {
     return true
 }
 
-function creditKind(txn, primaryAccountId) {
+function creditKind(txn) {
     if (!txn || txn.hidden || txn.transaction_type !== 'CREDIT') return null
     if (txn.category === 'refund' || txn.category === 'reimbursements') return txn.category
     if (txn.category !== 'transfers') return null
-    if (isRoutineNonLinkableTransferDescription(txn.description)) return null
-    const linked = (txn.linked_debits || []).length > 0
-    if (linked || isEligibleSavingsFundingTransfer(txn, primaryAccountId)) return 'transfers'
+    if ((txn.linked_debits || []).length > 0) return 'transfers'
     return null
 }
 
@@ -98,11 +92,11 @@ function expenseCoverage(link, debitById) {
  * Total spent is gross expense debits before links, including uncategorised
  * and unbudgeted expenses, excluding internal transfers and savings or loan
  * debits that are not in the budget.
- * Available adds refund credits, reimbursement credits, and savings-funding
- * transfer credits once each.
+ * Available adds refund credits, reimbursement credits, and the linked
+ * amount of transfer credits. Unlinked transfers stay out.
  * Remaining is available minus total spent.
  */
-export function buildBudgetAnalysis(budget, transactions, primaryAccountId) {
+export function buildBudgetAnalysis(budget, transactions) {
     const monthly = includedBudgetByCategory(budget)
     const budgeted = EXPENSE_CATEGORIES.reduce((sum, key) => sum + (monthly[key] || 0), 0)
     const txns = transactions || []
@@ -139,13 +133,13 @@ export function buildBudgetAnalysis(budget, transactions, primaryAccountId) {
     const credits = []
 
     txns.forEach((txn) => {
-        const kind = creditKind(txn, primaryAccountId)
+        const kind = creditKind(txn)
         if (!kind) return
         const amount = debitGross(txn)
         const allocated = (txn.linked_debits || []).reduce((sum, link) => sum + (Number(link.link_amount) || 0), 0)
         if (kind === 'refund') refunds += amount
         else if (kind === 'reimbursements') reimbursements += amount
-        else savingsFunding += amount
+        else savingsFunding += allocated
 
         credits.push({
             id: txn.id,
