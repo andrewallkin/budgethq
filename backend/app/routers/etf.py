@@ -101,11 +101,16 @@ async def create_etf_holding(
     db: Session = Depends(database.get_db),
 ):
     portfolio = resolve_user_portfolio(db, current_user.id, portfolio_id=portfolio_id)
-    existing = db.query(models.ETFHolding).filter(
+    wanted = (holding.jse_ticker or "").strip().upper()
+    holding.jse_ticker = wanted
+    existing = None
+    for row in db.query(models.ETFHolding).filter(
         models.ETFHolding.user_id == current_user.id,
         models.ETFHolding.portfolio_id == portfolio.id,
-        models.ETFHolding.jse_ticker == holding.jse_ticker
-    ).first()
+    ).all():
+        if (row.jse_ticker or "").strip().upper() == wanted:
+            existing = row
+            break
 
     if existing:
         # If it exists but has 0 shares, allow re-adding it (reactivate)

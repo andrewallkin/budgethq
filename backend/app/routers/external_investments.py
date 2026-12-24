@@ -10,6 +10,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import auth, database, history, models
@@ -102,6 +103,24 @@ def _holding_or_404(
     if not holding:
         raise HTTPException(status_code=404, detail="Holding not found")
     return holding
+
+
+PENDING_IDEMPOTENCY = {"_pending": True}
+
+
+def _idempotency_replay(existing, hashed: str):
+    if existing.request_hash != hashed:
+        raise HTTPException(
+            status_code=409,
+            detail="Idempotency-Key was reused with a different request body",
+        )
+    payload = existing.response_json or {}
+    if payload.get("_pending"):
+        raise HTTPException(
+            status_code=409,
+            detail="A trade with this Idempotency-Key is already in progress",
+        )
+    return payload
 
 
 def _alias_holdings(rows):
@@ -299,6 +318,16 @@ async def create_external_holding(
     ticker = _ticker_from(payload.ticker, payload.jse_ticker)
     if not ticker:
         raise HTTPException(status_code=400, detail="ticker is required")
+    if resolved.is_default_tfsa and not ticker.startswith("JSE:"):
+        raise HTTPException(status_code=400, detail='TFSA tickers must start with "JSE:"')
+    if payload.shares not in (0, 0.0):
+        raise HTTPException(
+            status_code=400,
+            detail="Register the holding with shares=0, then POST a BUY transaction",
+        )
+    existing = find_holding_by_ticker(db, current_user.id, resolved.id, ticker)
+    if existing:
+        ticker = existing.jse_ticker
     created = await etf.create_etf_holding(
         ETFHoldingCreate(
             jse_ticker=ticker,
@@ -404,6 +433,8 @@ async def _ensure_holding_for_trade(
 
     if payload.transaction_type != "BUY":
         raise HTTPException(status_code=404, detail="Holding not found")
+    if portfolio.is_default_tfsa and not ticker.startswith("JSE:"):
+        raise HTTPException(status_code=400, detail='TFSA tickers must start with "JSE:"')
     if not payload.etf_name or not payload.region:
         raise HTTPException(
             status_code=400,
@@ -437,6 +468,7 @@ async def create_external_transaction(
     body = payload.model_dump()
     hashed = request_hash({"portfolio_id": resolved.id, **body})
 
+    reservation = None
     if idempotency_key:
         existing = (
             db.query(models.ExternalInvestmentIdempotency)
@@ -447,41 +479,68 @@ async def create_external_transaction(
             .first()
         )
         if existing:
-            if existing.request_hash != hashed:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Idempotency-Key was reused with a different request body",
-                )
-            return existing.response_json
-
-    holding = await _ensure_holding_for_trade(db, current_user, resolved, payload)
-    result = await etf_transactions.create_etf_transaction(
-        ETFTransactionCreate(
-            holding_id=holding.id,
-            transaction_type=payload.transaction_type,
-            shares=payload.shares,
-            price_per_share=payload.price_per_share,
-            transaction_date=payload.transaction_date,
-            total_cost_basis=payload.total_cost_basis,
-            new_shares=payload.new_shares,
-            fees=payload.fees,
-            proceeds_destination=payload.proceeds_destination,
-        ),
-        resolved.id,
-        current_user,
-        db,
-    )
-    result = _alias_holdings(result)
-
-    if idempotency_key:
-        db.add(
-            models.ExternalInvestmentIdempotency(
-                user_id=current_user.id,
-                idempotency_key=idempotency_key,
-                request_hash=hashed,
-                response_json=result,
-            )
+            return _idempotency_replay(existing, hashed)
+        reservation = models.ExternalInvestmentIdempotency(
+            user_id=current_user.id,
+            idempotency_key=idempotency_key,
+            request_hash=hashed,
+            response_json=dict(PENDING_IDEMPOTENCY),
         )
+        db.add(reservation)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            existing = (
+                db.query(models.ExternalInvestmentIdempotency)
+                .filter(
+                    models.ExternalInvestmentIdempotency.user_id == current_user.id,
+                    models.ExternalInvestmentIdempotency.idempotency_key == idempotency_key,
+                )
+                .first()
+            )
+            if existing:
+                return _idempotency_replay(existing, hashed)
+            raise HTTPException(status_code=409, detail="Could not reserve Idempotency-Key")
+        db.refresh(reservation)
+
+    try:
+        holding = await _ensure_holding_for_trade(db, current_user, resolved, payload)
+        result = await etf_transactions.create_etf_transaction(
+            ETFTransactionCreate(
+                holding_id=holding.id,
+                transaction_type=payload.transaction_type,
+                shares=payload.shares,
+                price_per_share=payload.price_per_share,
+                transaction_date=payload.transaction_date,
+                total_cost_basis=payload.total_cost_basis,
+                new_shares=payload.new_shares,
+                fees=payload.fees,
+                proceeds_destination=payload.proceeds_destination,
+            ),
+            resolved.id,
+            current_user,
+            db,
+        )
+    except Exception:
+        if reservation is not None:
+            db.rollback()
+            pending = (
+                db.query(models.ExternalInvestmentIdempotency)
+                .filter(
+                    models.ExternalInvestmentIdempotency.user_id == current_user.id,
+                    models.ExternalInvestmentIdempotency.idempotency_key == idempotency_key,
+                )
+                .first()
+            )
+            if pending is not None and (pending.response_json or {}).get("_pending"):
+                db.delete(pending)
+                db.commit()
+        raise
+
+    result = _alias_holdings(result)
+    if reservation is not None:
+        reservation.response_json = result
         db.commit()
     return result
 

@@ -208,14 +208,14 @@ def snapshot_contributions_for_portfolio(
     portfolio_id: int,
     as_of_date: date,
 ) -> float:
-    """TFSA deposits/contributions line for charts; non-TFSA portfolios use 0."""
+    """TFSA deposits/contributions line for charts; other Sheets sleeves use cash funding."""
     portfolio_rec = db.query(models.InvestmentPortfolio).filter(
         models.InvestmentPortfolio.id == portfolio_id,
         models.InvestmentPortfolio.user_id == user_id,
     ).first()
     if portfolio_rec and portfolio_rec.is_default_tfsa:
         return calculate_total_contributions(db, user_id, as_of_date=as_of_date)
-    return 0.0
+    return sheets_net_contributions(db, user_id, portfolio_id)
 
 
 def record_hourly_snapshot(db: Session) -> dict:
@@ -968,6 +968,38 @@ def get_holding_attribution(
     return result
 
 
+def sheets_net_contributions(db: Session, user_id: int, portfolio_id: int) -> float:
+    """Net external cash put into a Sheets portfolio.
+
+    TFSA uses deposit/contribution history. Other Sheets sleeves use fund,
+    withdraw, and cash-adjust movements so growth is not equal to account value.
+    """
+    portfolio = db.query(models.InvestmentPortfolio).filter(
+        models.InvestmentPortfolio.id == portfolio_id,
+        models.InvestmentPortfolio.user_id == user_id,
+    ).first()
+    if portfolio and portfolio.is_default_tfsa:
+        return calculate_total_contributions(db, user_id)
+
+    from .portfolio_cash import MOVEMENT_ADJUST, MOVEMENT_FUND, MOVEMENT_WITHDRAW
+
+    movements = db.query(models.PortfolioCashMovement).filter(
+        models.PortfolioCashMovement.user_id == user_id,
+        models.PortfolioCashMovement.portfolio_id == portfolio_id,
+        models.PortfolioCashMovement.movement_type.in_(
+            (MOVEMENT_FUND, MOVEMENT_WITHDRAW, MOVEMENT_ADJUST)
+        ),
+    ).all()
+    total = 0.0
+    for movement in movements:
+        amount = float(movement.amount or 0)
+        if movement.movement_type == MOVEMENT_WITHDRAW:
+            total -= amount
+        else:
+            total += amount
+    return total
+
+
 def get_growth_breakdown(
     db: Session,
     user_id: int,
@@ -978,9 +1010,7 @@ def get_growth_breakdown(
     """
     total_value, _ = calculate_portfolio_value(db, user_id, portfolio_id=portfolio_id)
     if portfolio_id is not None:
-        total_contributions = snapshot_contributions_for_portfolio(
-            db, user_id, portfolio_id, get_sast_now().date()
-        )
+        total_contributions = sheets_net_contributions(db, user_id, portfolio_id)
     else:
         total_contributions = calculate_total_contributions(db, user_id)
     total_growth = total_value - total_contributions

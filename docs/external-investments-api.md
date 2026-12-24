@@ -40,7 +40,7 @@ Authorization: Bearer bhq_YOUR_KEY_HERE
 | `403 Forbidden` | Write endpoint called with the read-only key |
 | `400 Bad Request` | Invalid body, not a Sheets account, insufficient cash/shares |
 | `404 Not Found` | Unknown portfolio, holding, or transaction |
-| `409 Conflict` | `Idempotency-Key` reused with a different trade body |
+| `409 Conflict` | `Idempotency-Key` reused with a different trade body, or the same trade is still in progress |
 | `200 OK` | Success |
 
 ---
@@ -76,7 +76,7 @@ http://localhost:8000/api/external/investments
 | `DELETE /portfolios/{portfolio}?confirm=true` | Delete an empty non-TFSA account | full-access |
 | `GET /fx-rates` | Latest FX snapshot | read-only |
 | `GET /portfolios/{portfolio}/holdings` | Holdings; `?ticker=` resolves sold positions too | read-only |
-| `POST /portfolios/{portfolio}/holdings` | Add holding and sheet row | full-access |
+| `POST /portfolios/{portfolio}/holdings` | Register a ticker and sheet row (`shares` must be 0) | full-access |
 | `PUT /portfolios/{portfolio}/holdings/{id}` | Update target, region, instrument | full-access |
 | `DELETE /portfolios/{portfolio}/holdings/{id}` | Remove holding | full-access |
 | `PUT /portfolios/{portfolio}/holdings/{id}/cost-basis` | Set cost basis | full-access |
@@ -432,9 +432,9 @@ curl -s -X POST "$BASE/portfolios/usd-account/transactions" \
   }'
 ```
 
-If the ticker is new, also send `etf_name` and `region`. A BUY can register the holding and sheet row, then record the trade. `proceeds_destination` is `cash` (keep proceeds in the account) or `withdraw`.
+If the ticker is new, also send `etf_name` and `region`. A BUY can register the holding and sheet row, then record the trade. `POST /holdings` only registers the ticker (`shares` must be 0); record the fill with `POST /transactions`. `proceeds_destination` is `cash` (keep proceeds in the account) or `withdraw`.
 
-Repeat the same `Idempotency-Key` to replay the original response. A different body with the same key returns `409`.
+Repeat the same `Idempotency-Key` to replay the original response. A different body with the same key returns `409`. A retry while the first request is still running also returns `409`.
 
 Share-count corrections use `"transaction_type":"ADJUST"` and `new_shares`.
 

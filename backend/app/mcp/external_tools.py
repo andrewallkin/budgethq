@@ -575,7 +575,7 @@ def create_sheets_holding(
     cost_basis: float | None = None,
     instrument_type: str | None = "etf",
 ) -> dict:
-    """Same payload as POST /api/external/investments/portfolios/{portfolio}/holdings."""
+    """Register a ticker with shares=0. Record fills with create_sheets_transaction."""
     return invoke_external(
         external_investments.create_external_holding,
         portfolio=portfolio,

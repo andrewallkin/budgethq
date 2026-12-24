@@ -34,8 +34,10 @@ def test_request_hash_is_stable_for_equivalent_bodies():
 
 def test_resolve_sheets_portfolio_rejects_non_sheets_account():
     db = MagicMock()
+    query = db.query.return_value
+    query.filter.return_value = query
     portfolio = MagicMock(id=9, slug="broker", is_default_tfsa=False, is_active=True)
-    db.query.return_value.filter.return_value.first.side_effect = [portfolio, None]
+    query.first.side_effect = [portfolio, None]
 
     with patch("app.external_sheets.ensure_default_tfsa_portfolio"), pytest.raises(HTTPException) as exc:
         resolve_sheets_portfolio(db, user_id=1, portfolio_ref="broker")
