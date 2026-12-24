@@ -58,6 +58,7 @@ const emptyOverview = {
         loanItems: [],
     },
     recentTransactions: [],
+    safeToSpend: null,
 }
 
 const sumAmounts = (items = []) =>
@@ -100,6 +101,7 @@ export default function HomeOverview() {
                 investecAccountsData,
                 manualAccountsData,
                 transactionsData,
+                safeToSpendData,
             ] = await Promise.all([
                 safeGet('/api/budget/default_user'),
                 safeGet('/api/budget/period/current'),
@@ -110,6 +112,7 @@ export default function HomeOverview() {
                 safeGet('/api/investec/accounts'),
                 safeGet('/api/manual-accounts'),
                 safeGet('/api/investec/transactions?limit=8'),
+                safeGet('/api/budget/safe-to-spend'),
             ])
 
             const needs = budgetData?.needs || []
@@ -221,7 +224,11 @@ export default function HomeOverview() {
                     items: balances.cashAccounts,
                     loanItems: balances.loanAccounts,
                 },
-                recentTransactions: Array.isArray(transactionsData) ? transactionsData.slice(0, 8) : [],
+                recentTransactions: (Array.isArray(transactionsData)
+                    ? transactionsData
+                    : transactionsData?.transactions || []
+                ).slice(0, 8),
+                safeToSpend: safeToSpendData,
             })
 
             if (!budgetData && !investmentsData && !emergencyData && !manualAccountsData && !investecAccountsData) {
@@ -327,6 +334,23 @@ export default function HomeOverview() {
                     />
                 </div>
             </PaperCard>
+
+            {overview.safeToSpend ? (
+                <PaperCard className="p-5 sm:p-6">
+                    <div className="flex items-baseline justify-between gap-3">
+                        <h2 className="text-lg font-semibold text-[var(--paper-ink)]">Safe to spend</h2>
+                        <Link to="/investec/budget-analysis" className="cursor-pointer text-sm text-[var(--paper-muted)] hover:text-[var(--paper-ink)]">
+                            Analysis
+                        </Link>
+                    </div>
+                    <p className={`mt-2 text-2xl ${paperMoney} ${overview.safeToSpend.safe_to_spend < 0 ? paperMoneyTone(-1) : 'text-[var(--paper-ink)]'}`}>
+                        <BlurredValue>{formatCurrency(overview.safeToSpend.safe_to_spend)}</BlurredValue>
+                    </p>
+                    <p className="mt-2 text-sm text-[var(--paper-muted)]">
+                        Disposable budget minus posted and pending spend. This figure never uses the Daily available balance or overdraft.
+                    </p>
+                </PaperCard>
+            ) : null}
 
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                 <PaperCard className="p-5 sm:p-6">

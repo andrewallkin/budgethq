@@ -9,12 +9,14 @@ from typing import Any, Optional
 
 import requests
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, status
+from pydantic import BaseModel
 from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 
 from .. import auth, database, models
 from ..investec_movement_text import normalize_amount, render_bubble
 from ..investec_service import InvestecService
+from ..investec_sync import sync_status_for_user, sync_user_transactions_now
 from ..telegram_connection import telegram_failure_text
 from ..utils import decrypt_api_key
 
@@ -98,6 +100,33 @@ def _resolve_profile_id(service: InvestecService) -> tuple[Optional[int], Any]:
             detail="Investec profile id missing",
         )
     return None, profile_id
+
+
+class ExternalSyncRequest(BaseModel):
+    account_ids: Optional[list[int]] = None
+    include_balances: bool = True
+
+
+@router.post("/sync")
+async def trigger_external_sync(
+    body: ExternalSyncRequest = Body(default=ExternalSyncRequest()),
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    return sync_user_transactions_now(
+        db,
+        current_user.id,
+        account_ids=body.account_ids,
+        include_balances=body.include_balances,
+    )
+
+
+@router.get("/sync/status")
+async def external_sync_status(
+    current_user: models.User = Depends(auth.get_user_from_external_api_key),
+    db: Session = Depends(database.get_db),
+):
+    return sync_status_for_user(db, current_user.id)
 
 
 @router.get("/accounts")

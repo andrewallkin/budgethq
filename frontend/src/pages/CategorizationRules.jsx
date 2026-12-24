@@ -170,11 +170,15 @@ export default function CategorizationRules() {
     const [success, setSuccess] = useAutoClearingMessage(8000)
     const [creating, setCreating] = useState(false)
 
+    const [accounts, setAccounts] = useState([])
     const [newRule, setNewRule] = useState({
         pattern: '',
         category: '',
         priority: 10,
         transaction_type: null,
+        account_id: '',
+        amount_min: '',
+        amount_max: '',
     })
     const [formError, setFormError] = useState('')
 
@@ -201,6 +205,9 @@ export default function CategorizationRules() {
 
     useEffect(() => {
         fetchRules()
+        axios.get('/api/investec/accounts').then((response) => {
+            setAccounts(Array.isArray(response.data) ? response.data : response.data?.accounts || [])
+        }).catch(() => setAccounts([]))
     }, [])
 
     useEffect(() => {
@@ -241,9 +248,20 @@ export default function CategorizationRules() {
             await axios.post('/api/investec/rules', {
                 ...newRule,
                 transaction_type: newRule.transaction_type || null,
+                account_id: newRule.account_id ? Number(newRule.account_id) : null,
+                amount_min: newRule.amount_min === '' ? null : Number(newRule.amount_min),
+                amount_max: newRule.amount_max === '' ? null : Number(newRule.amount_max),
             })
             setSuccess('Rule created')
-            setNewRule({ pattern: '', category: '', priority: 10, transaction_type: null })
+            setNewRule({
+                pattern: '',
+                category: '',
+                priority: 10,
+                transaction_type: null,
+                account_id: '',
+                amount_min: '',
+                amount_max: '',
+            })
             await fetchRules()
         } catch (err) {
             setError(err.response?.data?.detail || 'Failed to create rule')
@@ -273,6 +291,9 @@ export default function CategorizationRules() {
             priority: editingRule.priority,
             is_active: editingRule.is_active,
             transaction_type: editingRule.transaction_type || null,
+            account_id: editingRule.account_id ? Number(editingRule.account_id) : null,
+            amount_min: editingRule.amount_min === '' || editingRule.amount_min == null ? null : Number(editingRule.amount_min),
+            amount_max: editingRule.amount_max === '' || editingRule.amount_max == null ? null : Number(editingRule.amount_max),
         })
     }
 
@@ -462,6 +483,22 @@ export default function CategorizationRules() {
                         ) : null}
                         <span aria-hidden="true"> · </span>
                         Priority {rule.priority}
+                        {rule.account_id ? (
+                            <>
+                                <span aria-hidden="true"> · </span>
+                                {accounts.find((account) => account.id === rule.account_id)?.reference_name
+                                    || accounts.find((account) => account.id === rule.account_id)?.account_name
+                                    || `Account ${rule.account_id}`}
+                            </>
+                        ) : null}
+                        {rule.amount_min != null || rule.amount_max != null ? (
+                            <>
+                                <span aria-hidden="true"> · </span>
+                                {rule.amount_min != null ? `From ${rule.amount_min}` : 'Any min'}
+                                {' – '}
+                                {rule.amount_max != null ? `to ${rule.amount_max}` : 'any max'}
+                            </>
+                        ) : null}
                         <span aria-hidden="true"> · </span>
                         {usage === 0 ? 'Not used yet' : `Used ${usage} time${usage === 1 ? '' : 's'}`}
                     </p>
@@ -676,11 +713,54 @@ export default function CategorizationRules() {
                             {creating ? 'Adding…' : 'Add'}
                         </button>
 
+                        <label htmlFor="new-rule-account" className={`${paperEyebrow} mt-2.5 lg:col-start-1 lg:row-start-5 lg:mt-0`}>
+                            Account
+                        </label>
+                        <select
+                            id="new-rule-account"
+                            value={newRule.account_id}
+                            onChange={(e) => setNewRule({ ...newRule, account_id: e.target.value })}
+                            className={`${paperField} h-10 lg:col-start-1 lg:row-start-6`}
+                        >
+                            <option value="">Any account</option>
+                            {accounts.map((account) => (
+                                <option key={account.id} value={account.id}>
+                                    {account.reference_name || account.account_name || `Account ${account.id}`}
+                                </option>
+                            ))}
+                        </select>
+
+                        <label htmlFor="new-rule-amount-min" className={`${paperEyebrow} mt-2.5 lg:col-start-2 lg:row-start-5 lg:mt-0`}>
+                            Min amount
+                        </label>
+                        <input
+                            id="new-rule-amount-min"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={newRule.amount_min}
+                            onChange={(e) => setNewRule({ ...newRule, amount_min: e.target.value })}
+                            className={`${paperField} h-10 lg:col-start-2 lg:row-start-6`}
+                        />
+
+                        <label htmlFor="new-rule-amount-max" className={`${paperEyebrow} mt-2.5 lg:col-start-3 lg:row-start-5 lg:mt-0`}>
+                            Max amount
+                        </label>
+                        <input
+                            id="new-rule-amount-max"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={newRule.amount_max}
+                            onChange={(e) => setNewRule({ ...newRule, amount_max: e.target.value })}
+                            className={`${paperField} h-10 lg:col-start-3 lg:row-start-6`}
+                        />
+
                         <p
                             id="new-rule-hint"
-                            className="text-xs leading-5 text-[var(--paper-muted)] lg:col-span-3 lg:row-start-5"
+                            className="text-xs leading-5 text-[var(--paper-muted)] lg:col-span-3 lg:row-start-7"
                         >
-                            Case-insensitive. Use | for either/or.
+                            Case-insensitive. Use | for either/or. Account and amount filters are optional.
                         </p>
                     </div>
                 </form>
@@ -867,6 +947,52 @@ export default function CategorizationRules() {
                                 <option value="CREDIT">Credits only</option>
                                 <option value="DEBIT">Debits only</option>
                             </select>
+                        </div>
+                        <div>
+                            <label htmlFor="edit-rule-account" className={`${paperEyebrow} mb-1.5 block`}>
+                                Account
+                            </label>
+                            <select
+                                id="edit-rule-account"
+                                value={editingRule.account_id || ''}
+                                onChange={(e) => setEditingRule({ ...editingRule, account_id: e.target.value ? Number(e.target.value) : null })}
+                                className={paperField}
+                            >
+                                <option value="">Any account</option>
+                                {accounts.map((account) => (
+                                    <option key={account.id} value={account.id}>
+                                        {account.reference_name || account.account_name || `Account ${account.id}`}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                        <div>
+                            <label htmlFor="edit-rule-amount-min" className={`${paperEyebrow} mb-1.5 block`}>
+                                Min amount
+                            </label>
+                            <input
+                                id="edit-rule-amount-min"
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={editingRule.amount_min ?? ''}
+                                onChange={(e) => setEditingRule({ ...editingRule, amount_min: e.target.value })}
+                                className={paperField}
+                            />
+                        </div>
+                        <div>
+                            <label htmlFor="edit-rule-amount-max" className={`${paperEyebrow} mb-1.5 block`}>
+                                Max amount
+                            </label>
+                            <input
+                                id="edit-rule-amount-max"
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={editingRule.amount_max ?? ''}
+                                onChange={(e) => setEditingRule({ ...editingRule, amount_max: e.target.value })}
+                                className={paperField}
+                            />
                         </div>
                         <div>
                             <label htmlFor="edit-rule-priority" className={`${paperEyebrow} mb-1.5 block`}>

@@ -22,6 +22,8 @@ def build_transactions_query(
     transaction_type: Optional[str] = None,
     include_transfers: bool = True,
     include_hidden: bool = False,
+    hidden_only: bool = False,
+    include_pending: bool = False,
     status: Optional[str] = None,
 ) -> Query:
     """Build a filtered BankTransaction query scoped to the user.
@@ -79,13 +81,51 @@ def build_transactions_query(
             )
         )
 
-    if not include_hidden:
+    if hidden_only:
+        query = query.filter(models.BankTransaction.hidden.is_(True))
+    elif not include_hidden:
         query = query.filter(models.BankTransaction.hidden.isnot(True))
 
     if status:
         query = query.filter(models.BankTransaction.status == status)
+    elif not include_pending:
+        query = query.filter(
+            or_(
+                models.BankTransaction.status.is_(None),
+                models.BankTransaction.status != "PENDING",
+            )
+        )
+    else:
+        active_pending_keys = [
+            f"pending:{row.pending_key}"
+            for row in db.query(models.PendingTransactionAnnotation.pending_key)
+            .filter(
+                models.PendingTransactionAnnotation.user_id == user_id,
+                models.PendingTransactionAnnotation.status == "pending",
+            )
+            .all()
+        ]
+        query = query.filter(
+            or_(
+                models.BankTransaction.status.is_(None),
+                models.BankTransaction.status != "PENDING",
+                models.BankTransaction.investec_uuid.in_(active_pending_keys or ["__none__"]),
+            )
+        )
 
     return query.order_by(models.BankTransaction.transaction_date.desc())
+
+
+def count_hidden_transactions(
+    db: Session,
+    user_id: int,
+    **filters,
+) -> int:
+    """Count hidden rows that match the same non-hidden listing filters."""
+    filters = dict(filters)
+    filters["include_hidden"] = True
+    filters["hidden_only"] = True
+    return build_transactions_query(db, user_id, **filters).count()
 
 
 def parse_date_param(value: str, field_name: str) -> datetime:

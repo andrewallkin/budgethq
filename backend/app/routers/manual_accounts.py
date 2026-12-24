@@ -1,11 +1,12 @@
 """Manual bank accounts - balance-only tracking, no transaction sync."""
 
 import logging
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Query
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import Optional
 from .. import models, database, auth
+from ..utils import get_sast_now
 
 logger = logging.getLogger(__name__)
 
@@ -27,21 +28,23 @@ router = APIRouter(prefix="/manual-accounts", tags=["manual-accounts"])
 
 @router.get("")
 async def list_manual_accounts(
+    include_archived: bool = Query(False),
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db),
 ):
     """List all manual bank accounts for the current user."""
-    accounts = (
-        db.query(models.ManualBankAccount)
-        .filter(models.ManualBankAccount.user_id == current_user.id)
-        .all()
-    )
+    filters = [models.ManualBankAccount.user_id == current_user.id]
+    if not include_archived:
+        filters.append(models.ManualBankAccount.is_archived.isnot(True))
+    accounts = db.query(models.ManualBankAccount).filter(*filters).all()
     return [
         {
             "id": a.id,
             "name": a.name,
             "balance": a.balance or 0,
             "is_emergency_savings": a.is_emergency_savings or False,
+            "is_archived": bool(a.is_archived),
+            "archived_at": a.archived_at.isoformat() + "Z" if a.archived_at else None,
             "created_at": a.created_at.isoformat() + "Z" if a.created_at else None,
             "updated_at": a.updated_at.isoformat() + "Z" if a.updated_at else None,
         }
@@ -150,3 +153,51 @@ async def delete_manual_account(
         extra={"user_id": current_user.id, "account_id": account_id},
     )
     return {"status": "success"}
+
+
+@router.post("/{account_id}/archive")
+async def archive_manual_account(
+    account_id: int,
+    force: bool = Query(False),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    account = (
+        db.query(models.ManualBankAccount)
+        .filter(
+            models.ManualBankAccount.id == account_id,
+            models.ManualBankAccount.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if abs(account.balance or 0) > 0.009 and not force:
+        raise HTTPException(status_code=400, detail="Archive requires a zero balance unless force=true")
+    account.is_archived = True
+    account.archived_at = get_sast_now()
+    db.commit()
+    db.refresh(account)
+    return {"id": account.id, "is_archived": True}
+
+
+@router.post("/{account_id}/unarchive")
+async def unarchive_manual_account(
+    account_id: int,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    account = (
+        db.query(models.ManualBankAccount)
+        .filter(
+            models.ManualBankAccount.id == account_id,
+            models.ManualBankAccount.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    account.is_archived = False
+    account.archived_at = None
+    db.commit()
+    return {"id": account.id, "is_archived": False}

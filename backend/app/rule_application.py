@@ -62,10 +62,16 @@ def apply_rules_to_history(
 
     changes, skipped = [], []
     for txn in txns:
-        if txn.user_corrected:
+        if txn.user_corrected or getattr(txn, "category_source", None) in ("rule", "user", "pending"):
             skipped.append({"id": txn.id, "description": txn.description})
             continue
-        rule = get_matching_rule(txn.description, txn.transaction_type, rules)
+        rule = get_matching_rule(
+            txn.description,
+            txn.transaction_type,
+            rules,
+            amount=txn.amount,
+            account_id=getattr(txn, "account_id", None),
+        )
         # Already equal to the rule's target category: no-op (not changed, not reported).
         if not rule or rule.category == txn.category:
             continue
@@ -80,6 +86,8 @@ def apply_rules_to_history(
         if not dry_run:
             txn.category = rule.category
             txn.ai_category_confidence = 1.0
+            txn.category_source = "rule"
+            txn.applied_rule_id = rule.id
             rule.usage_count += 1
 
     if not dry_run:

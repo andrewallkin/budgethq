@@ -1,5 +1,6 @@
+import { useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { paperIconBtn } from './appUi'
+import { paperBtnGhost, paperField, paperIconBtn } from './appUi'
 
 export function monthKeyFromParts(year, month) {
     return `${year}-${String(month).padStart(2, '0')}`
@@ -16,8 +17,47 @@ export function formatMonthLabel(key) {
     return new Date(year, month - 1, 1).toLocaleDateString('en-ZA', { month: 'short', year: 'numeric' })
 }
 
-export function PeriodSwitcher({ value, isCurrent, onChange, onCurrent }) {
+export function PeriodSwitcher({
+    value,
+    isCurrent,
+    onChange,
+    onCurrent,
+    periodRange = null,
+    customDates = false,
+    onSaveDates = null,
+}) {
+    const [editing, setEditing] = useState(false)
+    const [startDate, setStartDate] = useState(periodRange?.from_date || '')
+    const [endDate, setEndDate] = useState(periodRange?.to_date || '')
+    const [dateError, setDateError] = useState('')
+
+    const openEditor = () => {
+        setStartDate(periodRange?.from_date || '')
+        setEndDate(periodRange?.to_date || '')
+        setDateError('')
+        setEditing(true)
+    }
+
+    const saveDates = async (event) => {
+        event.preventDefault()
+        if (!startDate || !endDate) {
+            setDateError('Enter both a start and end date.')
+            return
+        }
+        if (startDate > endDate) {
+            setDateError('Start date must be on or before the end date.')
+            return
+        }
+        try {
+            await onSaveDates?.({ period_start_date: startDate, period_end_date: endDate })
+            setEditing(false)
+        } catch (err) {
+            setDateError(err.response?.data?.detail || 'Could not save period dates')
+        }
+    }
+
     return (
+        <div className="flex flex-col items-end gap-2">
         <div className="inline-flex items-center rounded-lg border border-[var(--paper-line)] bg-[var(--paper-card)] p-1">
             <button
                 type="button"
@@ -58,6 +98,33 @@ export function PeriodSwitcher({ value, isCurrent, onChange, onCurrent }) {
                     Now
                 </button>
             )}
+        </div>
+        {onSaveDates ? (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+                {periodRange ? (
+                    <p className="text-xs text-[var(--paper-muted)]">
+                        {periodRange.from_date} – {periodRange.to_date}
+                        {customDates ? ' · custom dates' : ''}
+                    </p>
+                ) : null}
+                <button type="button" className={paperBtnGhost} onClick={openEditor}>
+                    Edit period dates
+                </button>
+            </div>
+        ) : null}
+        {editing ? (
+            <form onSubmit={saveDates} className="w-full max-w-sm space-y-2 rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] p-3">
+                <label className="block text-xs text-[var(--paper-muted)]" htmlFor="period-start-date">Start date</label>
+                <input id="period-start-date" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className={paperField} />
+                <label className="block text-xs text-[var(--paper-muted)]" htmlFor="period-end-date">End date</label>
+                <input id="period-end-date" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className={paperField} />
+                {dateError ? <p className="text-sm text-[var(--paper-brick)]" role="alert">{dateError}</p> : null}
+                <div className="flex gap-2">
+                    <button type="submit" className={paperBtnGhost}>Save dates</button>
+                    <button type="button" className={paperBtnGhost} onClick={() => setEditing(false)}>Cancel</button>
+                </div>
+            </form>
+        ) : null}
         </div>
     )
 }

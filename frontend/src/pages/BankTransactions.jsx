@@ -20,6 +20,7 @@ import {
     paperSegment,
 } from '../components/appUi'
 import { INCOME_CATEGORIES, EXPENSE_CATEGORIES, NEUTRAL_CATEGORIES, CATEGORY_LABELS } from '../utils/transactionCategories'
+import { hiddenCountFromResponse, transactionListFromResponse } from '../utils/transactionListResponse'
 
 const TRANSACTION_TYPES = [
     { value: 'All', label: 'All types' },
@@ -352,6 +353,11 @@ export default function BankTransactions() {
     const [selectedTransaction, setSelectedTransaction] = useState(null)
     const [showExportModal, setShowExportModal] = useState(false)
     const [showHidden, setShowHidden] = useState(false)
+    const [hiddenCount, setHiddenCount] = useState(0)
+    const [pendingRows, setPendingRows] = useState([])
+    const [showDismissedPending, setShowDismissedPending] = useState(false)
+    const [manualAccounts, setManualAccounts] = useState([])
+    const [rulePromptId, setRulePromptId] = useState(null)
 
     const [filters, setFilters] = useState({
         from_date: '',
@@ -376,6 +382,10 @@ export default function BankTransactions() {
 
     useEffect(() => {
         fetchAccounts()
+        fetchPending()
+        axios.get('/api/manual-accounts').then((response) => {
+            setManualAccounts(Array.isArray(response.data) ? response.data : [])
+        }).catch(() => setManualAccounts([]))
     }, [])
 
     useEffect(() => {
@@ -386,6 +396,17 @@ export default function BankTransactions() {
         setFilters((prev) => ({ ...prev, account_id: initialAccountId }))
         fetchTransactionsWithOverrides({ account_id: initialAccountId })
     }, [accountsLoaded, accounts])
+
+    const fetchPending = async (includeDismissed = showDismissedPending) => {
+        try {
+            const response = await axios.get('/api/investec/pending-transactions', {
+                params: { include_dismissed: includeDismissed },
+            })
+            setPendingRows(response.data?.pending || [])
+        } catch (err) {
+            setPendingRows([])
+        }
+    }
 
     const fetchAccounts = async () => {
         try {
@@ -418,14 +439,16 @@ export default function BankTransactions() {
             params.set('offset', append ? String(transactions.length) : '0')
 
             const response = await axios.get(`/api/investec/transactions?${params.toString()}`)
+            const rows = transactionListFromResponse(response.data)
+            setHiddenCount(hiddenCountFromResponse(response.data))
 
             if (append) {
-                setTransactions((prev) => [...prev, ...response.data])
+                setTransactions((prev) => [...prev, ...rows])
             } else {
-                setTransactions(response.data)
+                setTransactions(rows)
             }
 
-            setHasMore(response.data.length === (overrides.limit ?? filters.limit))
+            setHasMore(rows.length === (overrides.limit ?? filters.limit))
         } catch (err) {
             setError(err.response?.data?.detail || 'Failed to load transactions')
         } finally {
@@ -486,6 +509,7 @@ export default function BankTransactions() {
             if (selectedTransaction?.id === transactionId) {
                 setSelectedTransaction(response.data)
             }
+            if (newCategory) setRulePromptId(transactionId)
         } catch (err) {
             setError(err.response?.data?.detail || 'Failed to update category')
             fetchTransactions()
@@ -558,6 +582,11 @@ export default function BankTransactions() {
             setError(err.response?.data?.detail || 'Failed to unhide transaction')
             fetchTransactions()
         }
+    }
+
+    const handleHiddenChange = async () => {
+        await refreshSelectedTransaction()
+        await fetchTransactions()
     }
 
     const handleBulkCategorize = async () => {
@@ -699,7 +728,16 @@ export default function BankTransactions() {
                             className={showHidden ? paperBtnPrimary : paperBtnGhost}
                         >
                             <Eye className="h-4 w-4" aria-hidden="true" />
-                            Show hidden
+                            Show hidden{hiddenCount > 0 ? ` (${hiddenCount})` : ''}
+                            {hiddenCount > 0 ? (
+                                <span
+                                    className="inline-flex min-w-[1.25rem] items-center justify-center rounded-full bg-[var(--paper-ink)] px-1.5 text-[11px] font-medium text-[var(--paper-card)]"
+                                    role="status"
+                                    aria-atomic="true"
+                                >
+                                    {hiddenCount}
+                                </span>
+                            ) : null}
                         </button>
                         <button
                             type="button"
@@ -829,6 +867,109 @@ export default function BankTransactions() {
                 </div>
             </PaperDialog>
 
+            {pendingRows.length > 0 || showDismissedPending ? (
+                <PaperCard className="overflow-hidden">
+                    <div className="flex items-center justify-between gap-3 border-b border-[var(--paper-line)] px-4 py-3 sm:px-5">
+                        <h2 className="text-base font-semibold text-[var(--paper-ink)]">Pending</h2>
+                        <button
+                            type="button"
+                            className={paperBtnGhost}
+                            onClick={() => {
+                                const next = !showDismissedPending
+                                setShowDismissedPending(next)
+                                fetchPending(next)
+                            }}
+                        >
+                            {showDismissedPending ? 'Hide dismissed pending' : 'Show dismissed pending'}
+                        </button>
+                    </div>
+                    <ul>
+                        {pendingRows.map((row) => (
+                            <li key={row.pending_key} className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--paper-line)] px-4 py-3 last:border-0 sm:px-5">
+                                <div className="min-w-0">
+                                    <p className="text-sm text-[var(--paper-ink)]">{row.description || row.pending_key}</p>
+                                    <p className="text-xs text-[var(--paper-muted)]">
+                                        {row.status}
+                                        {row.amount != null ? ` · ${formatCurrency(Math.abs(row.amount))}` : ''}
+                                    </p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <label className="sr-only" htmlFor={`pending-category-${row.pending_key}`}>Category for pending {row.description || row.pending_key}</label>
+                                    <select
+                                        id={`pending-category-${row.pending_key}`}
+                                        value={row.category || ''}
+                                        onChange={async (e) => {
+                                            await axios.patch(`/api/investec/pending-transactions/${row.pending_key}`, {
+                                                category: e.target.value || null,
+                                            })
+                                            fetchPending()
+                                        }}
+                                        className="rounded-md border border-[var(--paper-line)] bg-transparent px-2 py-1 text-xs"
+                                    >
+                                        <option value="">Uncategorized</option>
+                                        <CategoryOptions />
+                                    </select>
+                                    <label className="sr-only" htmlFor={`pending-funding-${row.pending_key}`}>GoalSave funding</label>
+                                    <select
+                                        id={`pending-funding-${row.pending_key}`}
+                                        value={row.funded_by_manual_account_id || ''}
+                                        onChange={async (e) => {
+                                            await axios.patch(`/api/investec/pending-transactions/${row.pending_key}`, {
+                                                funded_by_manual_account_id: e.target.value ? Number(e.target.value) : null,
+                                            })
+                                            fetchPending()
+                                        }}
+                                        className="rounded-md border border-[var(--paper-line)] bg-transparent px-2 py-1 text-xs"
+                                    >
+                                        <option value="">Not GoalSave-funded</option>
+                                        {manualAccounts.map((account) => (
+                                            <option key={account.id} value={account.id}>{account.name}</option>
+                                        ))}
+                                    </select>
+                                    <label className="sr-only" htmlFor={`pending-note-${row.pending_key}`}>Note</label>
+                                    <input
+                                        id={`pending-note-${row.pending_key}`}
+                                        type="text"
+                                        defaultValue={row.note || ''}
+                                        placeholder="Note"
+                                        onBlur={async (e) => {
+                                            await axios.patch(`/api/investec/pending-transactions/${row.pending_key}`, {
+                                                note: e.target.value || null,
+                                            })
+                                            fetchPending()
+                                        }}
+                                        className="w-28 rounded-md border border-[var(--paper-line)] bg-transparent px-2 py-1 text-xs"
+                                    />
+                                    {row.status === 'pending' ? (
+                                        <button
+                                            type="button"
+                                            className={paperBtnGhost}
+                                            onClick={async () => {
+                                                await axios.post(`/api/investec/pending-transactions/${row.pending_key}/dismiss`)
+                                                fetchPending()
+                                            }}
+                                        >
+                                            Dismiss
+                                        </button>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            className={paperBtnGhost}
+                                            onClick={async () => {
+                                                await axios.post(`/api/investec/pending-transactions/${row.pending_key}/restore`)
+                                                fetchPending()
+                                            }}
+                                        >
+                                            Restore
+                                        </button>
+                                    )}
+                                </div>
+                            </li>
+                        ))}
+                    </ul>
+                </PaperCard>
+            ) : null}
+
             <PaperCard className="overflow-hidden">
                 {transactions.length > 0 ? (
                     <div>
@@ -868,7 +1009,7 @@ export default function BankTransactions() {
                                                 <div
                                                     role="button"
                                                     tabIndex={0}
-                                                    className="flex cursor-pointer items-start gap-3 px-4 py-3.5 transition-colors duration-200 hover:bg-[var(--paper-canvas)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--paper-accent)]/20 sm:gap-4 sm:px-5"
+                                                    className={`flex cursor-pointer items-start gap-3 px-4 py-3.5 transition-colors duration-200 hover:bg-[var(--paper-canvas)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--paper-accent)]/20 sm:gap-4 sm:px-5 ${txn.hidden ? 'opacity-60' : ''}`}
                                                     onClick={(e) => {
                                                         if (e.target.closest('button, select')) return
                                                         openDetails(txn)
@@ -923,16 +1064,48 @@ export default function BankTransactions() {
                                                                     {categorizingId === txn.id ? 'Working…' : 'AI'}
                                                                 </button>
                                                             )}
-                                                            {txn.hidden && (
+                                                            {txn.is_split && (
+                                                                <span className="inline-flex min-h-8 items-center rounded-md border border-[var(--paper-line)] px-2 text-xs text-[var(--paper-muted)]">
+                                                                    Split
+                                                                </span>
+                                                            )}
+                                                            {txn.category_source && (
+                                                                <span className="inline-flex min-h-8 items-center rounded-md px-2 text-xs text-[var(--paper-muted)]">
+                                                                    {{
+                                                                        rule: 'Rule',
+                                                                        ai: 'AI',
+                                                                        user: 'Manual',
+                                                                        pending: 'Pending',
+                                                                    }[txn.category_source] || txn.category_source}
+                                                                </span>
+                                                            )}
+                                                            {rulePromptId === txn.id && (
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => handleUnhideTransaction(txn.id)}
-                                                                    className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-md px-2 text-xs text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/20"
-                                                                    aria-label={`Unhide ${txn.description}`}
+                                                                    className="inline-flex min-h-8 cursor-pointer items-center rounded-md px-2 text-xs text-[var(--paper-ink)] hover:bg-[var(--paper-canvas)]"
+                                                                    onClick={async () => {
+                                                                        await axios.post(`/api/investec/transactions/${txn.id}/create-rule`)
+                                                                        setRulePromptId(null)
+                                                                    }}
                                                                 >
-                                                                    <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                                                                    Unhide
+                                                                    Create rule from this
                                                                 </button>
+                                                            )}
+                                                            {txn.hidden && (
+                                                                <>
+                                                                    <span className="inline-flex min-h-8 items-center rounded-md border border-[var(--paper-line)] px-2 text-xs text-[var(--paper-muted)]">
+                                                                        Hidden
+                                                                    </span>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleUnhideTransaction(txn.id)}
+                                                                        className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-md px-2 text-xs text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/20"
+                                                                        aria-label={`Unhide ${txn.description}`}
+                                                                    >
+                                                                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                                                                        Unhide
+                                                                    </button>
+                                                                </>
                                                             )}
                                                         </div>
                                                     </div>
@@ -1008,7 +1181,7 @@ export default function BankTransactions() {
                     setTransactionToDelete(txn)
                 }}
                 deletingId={deletingId}
-                onTransactionUpdated={refreshSelectedTransaction}
+                onTransactionUpdated={handleHiddenChange}
                 primaryAccountId={accounts.find((a) => a.is_primary)?.id ?? null}
             />
 

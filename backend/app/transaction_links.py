@@ -23,6 +23,7 @@ class LinkedTransactionSummary:
     link_amount: float
     category: Optional[str]
     transaction_date: Optional[object]
+    link_type: str = "offset"
 
 
 def _linked_credit_amounts_by_debit_id(links: Iterable[models.TransactionLink]) -> Dict[int, float]:
@@ -90,6 +91,7 @@ class OffsetTotals:
     unlinked_reimbursement_total: float
     linked_refund_reimbursement_offset_total: float
     linked_savings_funding_total: float
+    linked_pass_through_total: float
     reimbursements_total: float
 
     @property
@@ -97,17 +99,21 @@ class OffsetTotals:
         return self.linked_refund_reimbursement_offset_total + self.linked_savings_funding_total
 
 
-def _linked_offset_breakdown(links: Iterable[models.TransactionLink]) -> tuple[float, float]:
+def _linked_offset_breakdown(links: Iterable[models.TransactionLink]) -> tuple[float, float, float]:
     refund_reimb = 0.0
     savings_funding = 0.0
+    pass_through = 0.0
     for link in links:
+        if getattr(link, "link_type", "offset") == "pass_through":
+            pass_through += link.amount
+            continue
         credit = getattr(link, "credit_transaction", None)
         category = credit.category if credit is not None else None
         if category == "transfers":
             savings_funding += link.amount
         else:
             refund_reimb += link.amount
-    return refund_reimb, savings_funding
+    return refund_reimb, savings_funding, pass_through
 
 
 def compute_offset_totals(
@@ -119,7 +125,7 @@ def compute_offset_totals(
     Linked savings-funded transfers offset spend but never add budget headroom.
     """
     allocated_by_credit = _linked_amount_by_credit_id(links)
-    linked_refund_reimb, linked_savings = _linked_offset_breakdown(links)
+    linked_refund_reimb, linked_savings, linked_pass_through = _linked_offset_breakdown(links)
 
     unlinked_refund_total = 0.0
     unlinked_reimbursement_total = 0.0
@@ -144,6 +150,7 @@ def compute_offset_totals(
         unlinked_reimbursement_total=unlinked_reimbursement_total,
         linked_refund_reimbursement_offset_total=linked_refund_reimb,
         linked_savings_funding_total=linked_savings,
+        linked_pass_through_total=linked_pass_through,
         reimbursements_total=reimbursements_total,
     )
 
@@ -162,9 +169,19 @@ def apply_linked_offsets_to_spending(
     return adjusted
 
 
+def goalsave_funded_amount(debit) -> float:
+    if not getattr(debit, "funded_by_manual_account_id", None):
+        return 0.0
+    funded = getattr(debit, "funded_amount", None)
+    gross = abs(getattr(debit, "amount", 0.0) or 0.0)
+    if funded is None:
+        return gross
+    return min(gross, max(0.0, float(funded)))
+
+
 def effective_debit_amount(debit: models.BankTransaction, links: List[models.TransactionLink]) -> float:
     linked_total = sum(link.amount for link in links)
-    return max(0.0, abs(debit.amount) - linked_total)
+    return max(0.0, abs(debit.amount) - linked_total - goalsave_funded_amount(debit))
 
 
 def resolve_link_amount(
@@ -215,11 +232,12 @@ def create_transaction_link(
     debit_transaction_id: int,
     credit_transaction_id: int,
     amount: Optional[float] = None,
+    link_type: Optional[str] = None,
 ) -> models.TransactionLink:
     debit = _get_owned_transaction(db, user_id, debit_transaction_id)
     credit = _get_owned_transaction(db, user_id, credit_transaction_id)
     _validate_debit(debit)
-    validate_linkable_credit(db, user_id, credit)
+    resolved_link_type = validate_linkable_credit(db, user_id, credit, link_type=link_type)
 
     existing_credit_links = (
         db.query(models.TransactionLink)
@@ -255,6 +273,7 @@ def create_transaction_link(
         debit_transaction_id=debit_transaction_id,
         credit_transaction_id=credit_transaction_id,
         amount=link_amount,
+        link_type=resolved_link_type,
     )
     db.add(link)
     try:
@@ -303,4 +322,5 @@ def summarize_linked_transaction(link: models.TransactionLink, role: str) -> Lin
         link_amount=link.amount,
         category=txn.category,
         transaction_date=txn.transaction_date,
+        link_type=getattr(link, "link_type", "offset") or "offset",
     )

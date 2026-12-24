@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from . import models
 from .openrouter import OPENROUTER_MODEL, openrouter_client
 from .logging_utils import redact_description
-from .rule_matching import matches_rule_pattern, rule_applies_to_type
+from .rule_matching import get_matching_rule, matches_rule_pattern, rule_applies_to_type
 from .transaction_categories import is_valid_category
 from .transaction_categories import CATEGORY_DESCRIPTIONS
 import logging
@@ -109,31 +109,38 @@ class TransactionCategorizer:
             user_rules = self._load_user_rules(user_id)
 
         # Step 1: Check user-defined rules (sorted by priority)
-        for rule in sorted(user_rules, key=lambda r: r.priority, reverse=True):
-            if not is_valid_category(rule.category):
-                continue
-            if not rule_applies_to_type(rule, transaction.get('type')):
-                continue
-            if self._matches_rule(description, rule.pattern):
-                # Increment usage count
-                rule.usage_count += 1
-                self.db.commit()
+        valid_rules = [
+            rule for rule in sorted(user_rules, key=lambda r: r.priority, reverse=True)
+            if is_valid_category(rule.category)
+        ]
+        matched_rule = get_matching_rule(
+            description,
+            txn_type,
+            valid_rules,
+            amount=amount,
+            account_id=transaction.get('account_id'),
+        )
+        if matched_rule is not None:
+            # Increment usage count
+            matched_rule.usage_count += 1
+            rule = matched_rule
+            self.db.commit()
 
-                logger.info(
-                    "Transaction matched rule: %s",
-                    rule.category,
-                    extra={
-                        "description_preview": redact_description(description),
-                        "rule_pattern": rule.pattern,
-                    },
-                )
+            logger.info(
+                "Transaction matched rule: %s",
+                rule.category,
+                extra={
+                    "description_preview": redact_description(description),
+                    "rule_pattern": rule.pattern,
+                },
+            )
 
-                return {
-                    'category': rule.category,
-                    'confidence': 1.0,
-                    'method': 'rule',
-                    'reasoning': f'Matched rule: {rule.pattern}'
-                }
+            return {
+                'category': rule.category,
+                'confidence': 1.0,
+                'method': 'rule',
+                'reasoning': f'Matched rule: {rule.pattern}'
+            }
 
         # Step 2: Use the model for categorization
         return self._categorize_with_ai(description, amount, txn_type, user_id)

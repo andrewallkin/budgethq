@@ -80,15 +80,25 @@ http://localhost:8000/api/external
 | `/categories` | GET | Full taxonomy with descriptions | read-only |
 | `/budget/summary` | GET | Income, period, expected totals, included/excluded items | read-only |
 | `/budget/comparison` | GET | Budget vs actual per category for a period | read-only |
+| `/budget/safe-to-spend` | GET | Remaining disposable budget after posted and pending spend | read-only |
 | `/transactions` | GET | Filterable transaction list | read-only |
 | `/transactions/{id}` | GET | Single transaction | read-only |
 | `/transactions/link-candidates?credit_id=` | GET | Debit candidates for a refund credit | read-only |
 | `/transactions/{id}/category` | PATCH | Classify / unclassify | full-access |
 | `/transactions/categories` | PATCH | Batch classify (≤100) | full-access |
 | `/transactions/{id}/hidden` | PATCH | Hide / unhide | full-access |
+| `/transactions/{id}/funding` | PATCH | Mark a debit as GoalSave-funded | full-access |
+| `/transactions/{id}/splits` | PUT | Replace category/funding splits | full-access |
+| `/transactions/{id}/period` | PATCH | Move a row to another budget period | full-access |
+| `/pending-transactions` | GET | Stored pending charges and annotations | read-only |
+| `/pending-transactions/{pending_key}` | PATCH | Pre-categorise a pending charge | full-access |
+| `/pending-transactions/{pending_key}/dismiss` | POST | Dismiss a stale pending hold | full-access |
+| `/pending-transactions/{pending_key}/restore` | POST | Restore a dismissed or expired hold | full-access |
 | `/transaction-links` | POST | Link refund → expense (409 + `existing_link_id` on duplicate) | full-access |
 | `/transaction-links/{id}` | DELETE | Unlink | full-access |
 | `/transactions/apply-rules` | POST | Run rules over history (dry-run first) | full-access |
+| `/rules` | GET/POST | List or create categorisation rules | read-only / full-access |
+| `/rules/{id}` | PATCH/DELETE | Update or delete a rule | full-access |
 
 ---
 
@@ -340,8 +350,10 @@ curl -s "https://budgethq.andrewallkin.com/api/external/transactions?category=re
 | `status` | No | `POSTED` or `PENDING` |
 | `search` | No | Case-insensitive substring match on description |
 | `account_id` | No | Restrict to one Investec account id |
-| `include_transfers` | No | Default `false` — transfers between your own accounts are excluded |
+| `include_transfers` | No | Optional. When omitted, defaults to `true` if `category` includes `transfers`, `search` is non-empty, or `account_id`/`account_ids` targets a non-primary account (for example Normal Savings). Otherwise defaults to `false`. Pass `include_transfers=false` to exclude `category=transfers` rows even then |
 | `include_hidden` | No | Default `false` — hidden rows are excluded |
+| `hidden_only` | No | Default `false`. When `true`, returns only hidden rows |
+| `include_pending` | No | Default `false` — pending rows stay out of the default spending list |
 | `limit` | No | 1–500, default `100` |
 | `offset` | No | Default `0` |
 
@@ -371,7 +383,14 @@ curl -s "https://budgethq.andrewallkin.com/api/external/transactions?category=re
       "linked_debits": []
     }
   ],
-  "count": 214
+  "count": 214,
+  "hidden_count": 3,
+  "filters_applied": {
+    "include_transfers": false,
+    "include_hidden": false,
+    "include_pending": false,
+    "hidden_only": false
+  }
 }
 ```
 
@@ -402,7 +421,11 @@ curl -s "https://budgethq.andrewallkin.com/api/external/transactions?category=re
 
 - `count` is the total number of matching rows **before** pagination; paginate with `limit`/`offset`.
 - Results are ordered by `transaction_date` descending (newest first).
-- Transfers and hidden rows are excluded by default — pass `include_transfers=true` / `include_hidden=true` to see them.
+- Transfers are excluded by default on a general spending list. They are included automatically when you filter to a savings/non-primary account, search, or request `category=transfers`. Pass `include_transfers=false` to force exclusion, or `include_transfers=true` to force inclusion.
+- Hidden rows are excluded by default — pass `include_hidden=true` to see them, or `hidden_only=true` to audit only hidden rows. `hidden_count` is the number of hidden rows matching the same non-hidden filters.
+- `filters_applied` reports the effective `include_transfers`, `include_hidden`, and `include_pending` values used for the response.
+- Pending charges are stored separately from posted rows. Default lists exclude `status=PENDING` unless `include_pending=true`.
+- Pass-through funding uses `link_type=pass_through` on income credits. GoalSave funding uses `funded_by_manual_account_id` / `funded_amount`. Splits appear as `splits[]` and `is_split`.
 - `category` and `transaction_category` are different things: filter on `category` (BudgetHQ slug), display `transaction_category` only as bank context.
 
 ---
@@ -846,14 +869,29 @@ The external API has **no delete endpoint for transactions** — a bot cannot re
 
 ---
 
+## `GET /budget/safe-to-spend`
+
+Returns the remaining disposable budget for the current period:
+
+- `disposable_budget`
+- `posted_disposable_spend`
+- `pending_disposable_spend` (dismissed and expired holds excluded)
+- `upcoming_committed_unpaid` (fixed-tier remainder, shown separately)
+- `safe_to_spend` = disposable budget − posted disposable spend − pending disposable spend
+- `days_left_in_period`
+
+This figure never reads Investec available balance or overdraft.
+
+---
+
 ## What is not included
 
 The API is deliberately scoped:
 
 - **No external delete** — the API cannot delete transactions (hide, not delete) or links to transactions. `DELETE` exists only for refund links.
 - **No budget writes** — budget income and line items are read-only here; edit them in the UI.
-- **No rule CRUD** — `apply-rules` only executes existing rules; create/edit rules in the Banking UI.
-- **No pending ingestion** — the API reads what the scheduled Investec sync has already stored; it cannot trigger a sync or ingest new transactions.
+- **Rule CRUD is available** — `GET/POST /rules` and `PATCH/DELETE /rules/{id}` let a full-access key manage categorisation rules. `apply-rules` still executes them over history.
+- **Pending charges are stored** — `GET /pending-transactions` lists holds ingested by sync. On-demand Investec ingestion lives on the [External Investec API](external-investec-api.md) (`POST /sync`).
 - **Manual bank accounts have no transactions** — they are balance-only, so only Investec-linked accounts produce rows here.
 - **No pagination guarantees beyond `limit`/`offset`** — no cursors or next-page links; paginate over `from_date`/`to_date` windows.
 - No CSV/PDF export, no Investec account management (connect/disconnect), no multi-user access — data is scoped to the key's owner. Manual bank accounts (create and balance updates, no delete) are managed via the separate [External Manual Accounts API](external-manual-accounts-api.md).

@@ -19,6 +19,7 @@ class _Txn:
         self.transaction_type, self.category = txn_type, category
         self.transaction_date = txn_date
         self.hidden = hidden
+        self.account_id = None
 
 
 def _credit(amount=492.90, category="reimbursements", description="Discovery Health Payment",

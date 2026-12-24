@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from . import models
-from .transaction_link_eligibility import credit_may_link_to_debit
+from .transaction_link_eligibility import credit_may_link_to_debit, is_internal_own_account_transfer
 from .transaction_links import (
     _linked_amount_by_credit_id,
     _linked_credit_amounts_by_debit_id,
@@ -43,10 +43,10 @@ def find_link_candidates(db: Session, user_id: int, credit_id: int) -> list[dict
             )
             .first()
         )
-    if not credit_may_link_to_debit(credit, account):
+    if is_internal_own_account_transfer(db, user_id, credit) or not credit_may_link_to_debit(credit, account):
         raise HTTPException(
             status_code=400,
-            detail="Only refund, reimbursements, or eligible savings-funded transfer credits can be linked to a debit",
+            detail="Only refund, reimbursements, or explicit pass-through income credits can be linked to a debit",
         )
 
     links = load_user_transaction_links(db, user_id)

@@ -24,6 +24,7 @@ class CategoryBase(BaseModel):
     amount: float
     transaction_category: str | None = "uncategorized"
     excluded: bool | None = False
+    allocation_tier: str | None = "disposable"
 
 
 class BudgetData(BaseModel):
@@ -56,6 +57,7 @@ def _line_payload(lines, line_type: str) -> list[dict]:
             "amount": line.amount,
             "transaction_category": line.transaction_category or "uncategorized",
             "excluded": bool(line.excluded),
+            "allocation_tier": getattr(line, "allocation_tier", None) or "disposable",
         }
         for line in lines
         if line.type == line_type
@@ -103,6 +105,15 @@ def _normalize_category(cat: str | None) -> str:
     return cat
 
 
+def _normalize_tier(tier: str | None, line_type: str, transaction_category: str | None) -> str:
+    if tier in ("fixed", "disposable"):
+        return tier
+    cat = _normalize_category(transaction_category)
+    if line_type == "savings" or cat in ("bills", "subscriptions", "savings", "loan_repayment"):
+        return "fixed"
+    return "disposable"
+
+
 def _replace_lines(db: Session, budget_id: int, data: BudgetData) -> None:
     db.query(models.BudgetCategory).filter(models.BudgetCategory.budget_id == budget_id).delete()
     for line_type, items in (("needs", data.needs), ("wants", data.wants), ("savings", data.savings)):
@@ -115,6 +126,7 @@ def _replace_lines(db: Session, budget_id: int, data: BudgetData) -> None:
                     amount=item.amount,
                     transaction_category=_normalize_category(item.transaction_category),
                     excluded=bool(item.excluded),
+                    allocation_tier=_normalize_tier(item.allocation_tier, line_type, item.transaction_category),
                 )
             )
 
@@ -207,10 +219,14 @@ async def get_budget_period(
     db: Session = Depends(database.get_db),
 ):
     """Get from_date and to_date for the budget period that ends in the given month."""
-    del db
-    start_day = start_day_for_user(current_user)
-    from_date, to_date = get_period_dates_for_end_month(year, month, start_day)
-    return {"from_date": from_date.isoformat(), "to_date": to_date.isoformat()}
+    from ..budget_period import period_has_custom_dates, resolve_period_dates
+
+    from_date, to_date = resolve_period_dates(db, current_user, year, month)
+    return {
+        "from_date": from_date.isoformat(),
+        "to_date": to_date.isoformat(),
+        "custom": period_has_custom_dates(db, current_user, year, month),
+    }
 
 
 @router.get("/period/current")
@@ -219,12 +235,109 @@ async def get_current_budget_period(
     db: Session = Depends(database.get_db),
 ):
     """Get from_date and to_date for the budget period containing today."""
-    del db
-    start_day = start_day_for_user(current_user)
-    from_date, to_date = get_current_period(date.today(), start_day)
+    from ..budget_period import get_current_period_for_user
+
+    from_date, to_date, year, month = get_current_period_for_user(db, current_user, date.today())
     return {
         "from_date": from_date.isoformat(),
         "to_date": to_date.isoformat(),
-        "end_year": to_date.year,
-        "end_month": to_date.month,
+        "end_year": year,
+        "end_month": month,
     }
+
+
+class PeriodDatesUpdate(BaseModel):
+    period_start_date: str
+    period_end_date: str
+
+
+@router.patch("/period/{year}/{month}/dates")
+async def update_period_dates(
+    year: int,
+    month: int,
+    data: PeriodDatesUpdate,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    from datetime import datetime as dt
+
+    try:
+        start = dt.strptime(data.period_start_date, "%Y-%m-%d").date()
+        end = dt.strptime(data.period_end_date, "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Dates must be YYYY-MM-DD") from exc
+    if start > end:
+        raise HTTPException(status_code=400, detail="period_start_date must be on or before period_end_date")
+
+    from ..budget_period import adjacent_period, periods_overlap, resolve_period_dates
+
+    prev_year, prev_month = adjacent_period(year, month, -1)
+    next_year, next_month = adjacent_period(year, month, 1)
+    prev_start, prev_end = resolve_period_dates(db, current_user, prev_year, prev_month)
+    next_start, next_end = resolve_period_dates(db, current_user, next_year, next_month)
+    if periods_overlap(start, end, prev_start, prev_end) or periods_overlap(start, end, next_start, next_end):
+        raise HTTPException(status_code=400, detail="Custom period dates overlap an adjacent budget period")
+
+    budget = (
+        db.query(models.Budget)
+        .filter(
+            models.Budget.user_id == current_user.id,
+            models.Budget.period_end_year == year,
+            models.Budget.period_end_month == month,
+        )
+        .first()
+    )
+    if budget is None:
+        budget = models.Budget(
+            user_id=current_user.id,
+            period_end_year=year,
+            period_end_month=month,
+            salary=0,
+        )
+        db.add(budget)
+    budget.period_start_date = start
+    budget.period_end_date = end
+    db.commit()
+    return {"from_date": start.isoformat(), "to_date": end.isoformat(), "year": year, "month": month}
+
+
+@router.get("/safe-to-spend")
+async def get_safe_to_spend(
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    from ..budget_period import (
+        apply_period_overrides,
+        get_current_period_for_user,
+        load_transactions_overridden_into_period,
+        period_key_for,
+    )
+    from ..pending_transactions import list_pending_annotations
+    from ..transaction_budget_summary import build_safe_to_spend
+    from ..transaction_query import build_transactions_query
+
+    from_date, to_date, year, month = get_current_period_for_user(db, current_user, date.today())
+    transactions = build_transactions_query(
+        db, current_user.id, from_date=from_date.isoformat(), to_date=to_date.isoformat()
+    ).all()
+    period_key = period_key_for(year, month)
+    transactions = apply_period_overrides(
+        transactions,
+        period_key,
+        load_transactions_overridden_into_period(db, current_user.id, period_key),
+    )
+    pending_rows = []
+    for item in list_pending_annotations(db, current_user.id, include_dismissed=False):
+        if item.get("transaction_id"):
+            txn = db.query(models.BankTransaction).filter(models.BankTransaction.id == item["transaction_id"]).first()
+            if txn:
+                pending_rows.append(txn)
+    payload = build_safe_to_spend(db, current_user.id, transactions, pending_rows, year, month)
+    payload["days_left_in_period"] = max(0, (to_date - date.today()).days)
+    payload["period"] = {
+        "from_date": from_date.isoformat(),
+        "to_date": to_date.isoformat(),
+        "year": year,
+        "month": month,
+    }
+    return payload

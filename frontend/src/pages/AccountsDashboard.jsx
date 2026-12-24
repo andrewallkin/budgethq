@@ -109,6 +109,7 @@ export default function AccountsDashboard() {
     const [syncing, setSyncing] = useState(false)
     const [accounts, setAccounts] = useState([])
     const [manualAccounts, setManualAccounts] = useState([])
+    const [showArchived, setShowArchived] = useState(false)
     const [error, setError] = useState('')
     const [success, setSuccess] = useAutoClearingMessage(8000)
     const [confirmDeactivateOpen, setConfirmDeactivateOpen] = useState(false)
@@ -131,7 +132,7 @@ export default function AccountsDashboard() {
             setError('')
             const [investecRes, manualRes] = await Promise.all([
                 axios.get('/api/investec/accounts'),
-                axios.get('/api/manual-accounts'),
+                axios.get('/api/manual-accounts', { params: { include_archived: true } }),
             ])
             setAccounts(investecRes.data)
             setManualAccounts(manualRes.data)
@@ -251,7 +252,10 @@ export default function AccountsDashboard() {
         .filter((a) => a.is_active)
         .map((account) => withInvestecEmergencyOverlay(account))
 
-    const balances = summarizeAccountBalances(accounts, manualAccounts)
+    const balances = summarizeAccountBalances(
+        accounts,
+        manualAccounts.filter((account) => !account.is_archived),
+    )
     const lastSynced =
         accounts.length > 0
             ? accounts.reduce((latest, acc) => {
@@ -472,8 +476,17 @@ export default function AccountsDashboard() {
             </PaperCard>
 
             <PaperCard className="p-5 sm:p-6">
-                <p className={paperEyebrow}>Manual accounts</p>
-                {manualAccounts.length === 0 ? (
+                <div className="flex items-center justify-between gap-3">
+                    <p className={paperEyebrow}>Manual accounts</p>
+                    <button
+                        type="button"
+                        onClick={() => setShowArchived((open) => !open)}
+                        className={btnGhost}
+                    >
+                        {showArchived ? 'Hide archived' : 'Show archived'}
+                    </button>
+                </div>
+                {manualAccounts.filter((account) => showArchived || !account.is_archived).length === 0 ? (
                     <div className="mt-6 text-center">
                         <p className="text-sm text-[var(--paper-muted)]">
                             No manual accounts yet. Add accounts you track manually (e.g. other bank accounts).
@@ -485,7 +498,7 @@ export default function AccountsDashboard() {
                     </div>
                 ) : (
                     <div className={`mt-1 ${paperDivider}`}>
-                        {manualAccounts.map((account) => {
+                        {manualAccounts.filter((account) => showArchived || !account.is_archived).map((account) => {
                             const kind = getAccountKind('manual', account)
                             const isLoan = kind === 'loan'
                             const balance = account.balance || 0
@@ -565,6 +578,17 @@ export default function AccountsDashboard() {
                                                     kind={kind}
                                                     onChange={(next) => handleKindChange('manual', account.id, next)}
                                                 />
+                                                <button
+                                                    type="button"
+                                                    onClick={async () => {
+                                                        const path = account.is_archived ? 'unarchive' : 'archive'
+                                                        await axios.post(`/api/manual-accounts/${account.id}/${path}`)
+                                                        fetchAllAccounts()
+                                                    }}
+                                                    className="cursor-pointer rounded-md px-2 py-1 text-xs text-[var(--paper-muted)] hover:text-[var(--paper-ink)]"
+                                                >
+                                                    {account.is_archived ? 'Unarchive' : 'Archive'}
+                                                </button>
                                                 <button
                                                     type="button"
                                                     onClick={() => handleDeleteManualRequest(account.id)}

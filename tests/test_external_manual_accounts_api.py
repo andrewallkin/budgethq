@@ -38,6 +38,8 @@ def _account(id=1, name="Savings", balance=500.5, emergency=True,
     acct.name = name
     acct.balance = balance
     acct.is_emergency_savings = emergency
+    acct.is_archived = False
+    acct.archived_at = None
     acct.created_at = created
     acct.updated_at = updated
     return acct
@@ -49,6 +51,8 @@ def _serialized(acct):
         "name": acct.name,
         "balance": acct.balance or 0,
         "is_emergency_savings": acct.is_emergency_savings or False,
+        "is_archived": bool(getattr(acct, "is_archived", False)),
+        "archived_at": acct.archived_at.isoformat() + "Z" if getattr(acct, "archived_at", None) else None,
         "created_at": acct.created_at.isoformat() + "Z",
         "updated_at": acct.updated_at.isoformat() + "Z",
     }

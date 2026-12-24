@@ -23,7 +23,7 @@ from ..investec_sync import _sync_user_accounts, _sync_account_transactions
 from ..logging_utils import redact_description
 from ..transaction_budget_summary import build_budget_comparison
 from ..transaction_categories import VALID_TRANSACTION_CATEGORIES, is_valid_category
-from ..transaction_mutations import set_transaction_category, set_transaction_hidden
+from ..transaction_mutations import set_transaction_category, set_transaction_funding, set_transaction_hidden
 from ..rule_matching import get_matching_rule, matches_rule_pattern, rule_applies_to_type
 from ..transaction_links import (
     create_transaction_link,
@@ -37,6 +37,7 @@ from ..transaction_pdf import ExportTransactionRow, build_transactions_pdf
 from ..transaction_query import (
     account_display_name,
     build_transactions_query,
+    count_hidden_transactions,
     get_user_accounts_for_export,
     parse_date_param,
 )
@@ -109,6 +110,15 @@ class LinkedTransactionSummaryResponse(BaseModel):
     link_amount: float
     category: Optional[str]
     transaction_date: Optional[datetime]
+    link_type: Optional[str] = "offset"
+
+
+class TransactionSplitResponse(BaseModel):
+    id: Optional[int] = None
+    amount: float
+    category: str
+    funded_by_manual_account_id: Optional[int] = None
+    note: Optional[str] = None
 
 
 class TransactionResponse(BaseModel):
@@ -124,6 +134,14 @@ class TransactionResponse(BaseModel):
     ai_category_confidence: Optional[float]
     user_corrected: bool
     hidden: bool = False
+    funded_by_manual_account_id: Optional[int] = None
+    funded_by_manual_account_name: Optional[str] = None
+    funded_amount: Optional[float] = None
+    budget_period_override: Optional[str] = None
+    category_source: Optional[str] = None
+    note: Optional[str] = None
+    splits: List[TransactionSplitResponse] = []
+    is_split: bool = False
     linked_credits: List[LinkedTransactionSummaryResponse] = []
     linked_debits: List[LinkedTransactionSummaryResponse] = []
     effective_amount: Optional[float] = None
@@ -140,6 +158,10 @@ class TransactionLinkCreate(BaseModel):
         None,
         description="Amount of the credit to link. Defaults to whatever still fits on the credit and the expense.",
     )
+    link_type: Optional[str] = Field(
+        None,
+        description="offset or pass_through. Inferred from the credit category when omitted.",
+    )
 
 
 class TransactionLinksResponse(BaseModel):
@@ -149,6 +171,11 @@ class TransactionLinksResponse(BaseModel):
 class TransactionUpdate(BaseModel):
     category: Optional[str] = Field(None, description="One of: salary, side_income, investment_income, reimbursements, other_income, groceries, household_home, dining_takeaways, shopping_clothing, travel_accommodation, entertainment, health_wellness, bills, subscriptions, transport, savings, loan_repayment, irregular, refund, transfers, or empty string for uncategorized")
     hidden: Optional[bool] = Field(None, description="Set true to hide this transaction from budgets and listings, false to unhide. Omitted leaves the flag untouched.")
+    funded_by_manual_account_id: Optional[int] = None
+    funded_amount: Optional[float] = None
+    budget_period_override: Optional[str] = None
+    note: Optional[str] = None
+    create_rule: Optional[bool] = None
 
 
 RULE_TRANSACTION_TYPES = ("CREDIT", "DEBIT")
@@ -162,11 +189,35 @@ def _validate_rule_transaction_type(value: Optional[str]) -> None:
         )
 
 
+def _validate_rule_account(db: Session, user_id: int, account_id: Optional[int]) -> None:
+    if account_id is None:
+        return
+    account = (
+        db.query(models.InvestecAccount)
+        .filter(models.InvestecAccount.id == account_id, models.InvestecAccount.user_id == user_id)
+        .first()
+    )
+    if not account:
+        raise HTTPException(status_code=400, detail="account_id must be one of your Investec accounts")
+
+
+def _validate_rule_amounts(amount_min: Optional[float], amount_max: Optional[float]) -> None:
+    if amount_min is not None and amount_min < 0:
+        raise HTTPException(status_code=400, detail="amount_min cannot be negative")
+    if amount_max is not None and amount_max < 0:
+        raise HTTPException(status_code=400, detail="amount_max cannot be negative")
+    if amount_min is not None and amount_max is not None and amount_min > amount_max:
+        raise HTTPException(status_code=400, detail="amount_min cannot be greater than amount_max")
+
+
 class CategorizationRuleCreate(BaseModel):
     pattern: str
     category: str = Field(..., description="One of: salary, side_income, investment_income, reimbursements, other_income, groceries, household_home, dining_takeaways, shopping_clothing, travel_accommodation, entertainment, health_wellness, bills, subscriptions, transport, savings, loan_repayment, irregular, refund, transfers")
     priority: int = Field(default=10, ge=0, le=100)
     transaction_type: Optional[str] = Field(None, description='None = any type, or "CREDIT" / "DEBIT"')
+    account_id: Optional[int] = None
+    amount_min: Optional[float] = None
+    amount_max: Optional[float] = None
 
 
 class CategorizationRuleUpdate(BaseModel):
@@ -175,6 +226,9 @@ class CategorizationRuleUpdate(BaseModel):
     priority: Optional[int] = Field(None, ge=0, le=100)
     is_active: Optional[bool] = None
     transaction_type: Optional[str] = Field(None, description='None = any type, or "CREDIT" / "DEBIT". Explicit null clears the rule type; omitting the field leaves it untouched.')
+    account_id: Optional[int] = None
+    amount_min: Optional[float] = None
+    amount_max: Optional[float] = None
 
 
 class CategorizationRuleResponse(BaseModel):
@@ -186,6 +240,9 @@ class CategorizationRuleResponse(BaseModel):
     usage_count: int
     created_from_correction: bool
     transaction_type: Optional[str] = None
+    account_id: Optional[int] = None
+    amount_min: Optional[float] = None
+    amount_max: Optional[float] = None
 
     class Config:
         from_attributes = True
@@ -552,6 +609,7 @@ def _linked_summary_to_response(summary) -> LinkedTransactionSummaryResponse:
         link_amount=summary.link_amount,
         category=summary.category,
         transaction_date=summary.transaction_date,
+        link_type=getattr(summary, "link_type", "offset"),
     )
 
 
@@ -559,6 +617,8 @@ def serialize_transaction(
     transaction: models.BankTransaction,
     links_by_debit: Optional[Dict[int, List[models.TransactionLink]]] = None,
     links_by_credit: Optional[Dict[int, List[models.TransactionLink]]] = None,
+    splits: Optional[list] = None,
+    funded_by_manual_account_name: Optional[str] = None,
 ) -> TransactionResponse:
     linked_credits: List[LinkedTransactionSummaryResponse] = []
     linked_debits: List[LinkedTransactionSummaryResponse] = []
@@ -598,6 +658,14 @@ def serialize_transaction(
         ai_category_confidence=transaction.ai_category_confidence,
         user_corrected=transaction.user_corrected,
         hidden=transaction.hidden,
+        funded_by_manual_account_id=getattr(transaction, "funded_by_manual_account_id", None),
+        funded_by_manual_account_name=funded_by_manual_account_name,
+        funded_amount=getattr(transaction, "funded_amount", None),
+        budget_period_override=getattr(transaction, "budget_period_override", None),
+        category_source=getattr(transaction, "category_source", None),
+        note=getattr(transaction, "note", None),
+        splits=splits or [],
+        is_split=bool(splits),
         linked_credits=linked_credits,
         linked_debits=linked_debits,
         effective_amount=effective_amount,
@@ -615,15 +683,28 @@ def _build_link_indexes(links: List[models.TransactionLink]):
 
 
 def serialize_transactions(db: Session, user_id: int, transactions: List[models.BankTransaction]) -> List[TransactionResponse]:
+    from ..transaction_splits import load_splits_by_transaction, serialize_split
+
     links = load_user_transaction_links(db, user_id)
     links_by_debit, link_by_credit = _build_link_indexes(links)
+    splits_by_txn = load_splits_by_transaction(db, user_id)
+    account_names = {
+        account.id: account.name
+        for account in db.query(models.ManualBankAccount).filter(models.ManualBankAccount.user_id == user_id).all()
+    }
     return [
-        serialize_transaction(txn, links_by_debit, link_by_credit)
+        serialize_transaction(
+            txn,
+            links_by_debit,
+            link_by_credit,
+            splits=[serialize_split(row) for row in splits_by_txn.get(txn.id, [])],
+            funded_by_manual_account_name=account_names.get(getattr(txn, "funded_by_manual_account_id", None)),
+        )
         for txn in transactions
     ]
 
 
-@router.get("/transactions", response_model=List[TransactionResponse])
+@router.get("/transactions")
 async def list_transactions(
     account_id: Optional[int] = None,
     category: Optional[List[str]] = Query(None, description="Filter by category (can pass multiple)"),
@@ -632,7 +713,10 @@ async def list_transactions(
     search: Optional[str] = None,
     transaction_type: Optional[str] = None,
     include_hidden: bool = False,
+    hidden_only: bool = False,
+    include_pending: bool = False,
     status: Optional[str] = None,
+    period_key: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
     current_user: models.User = Depends(auth.get_current_user),
@@ -649,6 +733,7 @@ async def list_transactions(
     - search: Search in transaction description (case-insensitive)
     - transaction_type: CREDIT or DEBIT
     - include_hidden: Include transactions hidden via the external API (default False)
+    - hidden_only: Return only hidden transactions
     - status: Filter by transaction status (e.g. PENDING, POSTED)
     - limit: Max results (default 50)
     - offset: Pagination offset
@@ -662,13 +747,53 @@ async def list_transactions(
         to_date=to_date,
         search=search,
         transaction_type=transaction_type,
-        include_hidden=include_hidden,
+        include_hidden=include_hidden or hidden_only,
+        hidden_only=hidden_only,
+        include_pending=include_pending,
         status=status,
     )
 
-    transactions = query.limit(limit).offset(offset).all()
+    if period_key:
+        from ..budget_period import apply_period_overrides, load_transactions_overridden_into_period
 
-    return serialize_transactions(db, current_user.id, transactions)
+        transactions = apply_period_overrides(
+            query.all(),
+            period_key,
+            load_transactions_overridden_into_period(
+                db, current_user.id, period_key, include_hidden=include_hidden or hidden_only
+            ),
+        )
+        transactions.sort(
+            key=lambda txn: (
+                txn.transaction_date.isoformat() if txn.transaction_date else "",
+                txn.id or 0,
+            ),
+            reverse=True,
+        )
+        period_count = len(transactions)
+        transactions = transactions[offset:offset + limit]
+    else:
+        period_count = None
+        transactions = query.limit(limit).offset(offset).all()
+    hidden_count = count_hidden_transactions(
+        db,
+        current_user.id,
+        account_id=account_id,
+        category=category,
+        from_date=from_date,
+        to_date=to_date,
+        search=search,
+        transaction_type=transaction_type,
+        status=status,
+    )
+
+    payload = {
+        "transactions": serialize_transactions(db, current_user.id, transactions),
+        "hidden_count": hidden_count,
+    }
+    if period_count is not None:
+        payload["count"] = period_count
+    return payload
 
 
 @router.get("/transactions/export/pdf")
@@ -797,7 +922,8 @@ async def categorize_all_transactions_with_ai(
     transactions = db.query(models.BankTransaction).filter(
         models.BankTransaction.user_id == current_user.id,
         models.BankTransaction.category == None,
-        models.BankTransaction.user_corrected == False
+        models.BankTransaction.user_corrected == False,
+        models.BankTransaction.status != "PENDING",
     ).all()
 
     if not transactions:
@@ -825,8 +951,11 @@ async def categorize_all_transactions_with_ai(
 
             categorization = categorizer.categorize_transaction(transaction_dict, current_user.id)
 
+            if getattr(txn, "category_source", None) in ("rule", "user", "pending") or txn.user_corrected:
+                continue
             txn.category = categorization['category']
             txn.ai_category_confidence = categorization['confidence']
+            txn.category_source = "ai"
             categorized_count += 1
 
         except Exception as e:
@@ -897,6 +1026,75 @@ async def sync_historical_transactions(
     }
 
 
+@router.get("/pending-transactions")
+async def list_pending_transactions_web(
+    include_dismissed: bool = False,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
+    from ..pending_transactions import list_pending_annotations
+
+    rows = list_pending_annotations(db, current_user.id, include_dismissed=include_dismissed)
+    return {"pending": rows, "count": len(rows)}
+
+
+@router.patch("/pending-transactions/{pending_key}")
+async def patch_pending_transaction_web(
+    pending_key: str,
+    body: dict,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
+    from ..pending_transactions import update_pending_annotation
+
+    return update_pending_annotation(db, current_user.id, pending_key, body or {})
+
+
+@router.post("/pending-transactions/{pending_key}/dismiss")
+async def dismiss_pending_transaction_web(
+    pending_key: str,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
+    from ..pending_transactions import dismiss_pending
+
+    return dismiss_pending(db, current_user.id, pending_key)
+
+
+@router.post("/pending-transactions/{pending_key}/restore")
+async def restore_pending_transaction_web(
+    pending_key: str,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
+    from ..pending_transactions import restore_pending
+
+    return restore_pending(db, current_user.id, pending_key)
+
+
+@router.get("/transactions/{transaction_id}/splits")
+async def get_transaction_splits_web(
+    transaction_id: int,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
+    from ..transaction_splits import list_splits, serialize_split
+
+    return {"splits": [serialize_split(row) for row in list_splits(db, current_user.id, transaction_id)]}
+
+
+@router.put("/transactions/{transaction_id}/splits")
+async def put_transaction_splits_web(
+    transaction_id: int,
+    body: dict,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
+    from ..transaction_splits import replace_splits
+
+    return {"splits": replace_splits(db, current_user.id, transaction_id, (body or {}).get("splits") or [])}
+
+
 @router.get("/transactions/{transaction_id}", response_model=TransactionResponse)
 async def get_transaction(
     transaction_id: int,
@@ -912,9 +1110,8 @@ async def get_transaction(
     if not transaction:
         raise HTTPException(status_code=404, detail="Transaction not found")
 
-    links = get_links_for_transaction(db, current_user.id, transaction.id)
-    links_by_debit, links_by_credit = _build_link_indexes(links)
-    return serialize_transaction(transaction, links_by_debit, links_by_credit)
+    serialized = serialize_transactions(db, current_user.id, [transaction])
+    return serialized[0]
 
 
 @router.patch("/transactions/{transaction_id}", response_model=TransactionResponse)
@@ -941,10 +1138,67 @@ async def update_transaction(
             db, current_user.id, transaction_id, bool(update.hidden)
         )
 
-    if not ("category" in provided_fields or "hidden" in provided_fields):
+    if "funded_by_manual_account_id" in provided_fields or "funded_amount" in provided_fields:
+        set_transaction_funding(
+            db,
+            current_user.id,
+            transaction_id,
+            update.funded_by_manual_account_id,
+            update.funded_amount,
+        )
+
+    if "budget_period_override" in provided_fields:
+        txn = db.query(models.BankTransaction).filter(
+            models.BankTransaction.id == transaction_id,
+            models.BankTransaction.user_id == current_user.id,
+        ).first()
+        if txn:
+            override = update.budget_period_override or None
+            if override and (len(override) != 7 or override[4] != "-"):
+                raise HTTPException(status_code=400, detail="budget_period_override must be YYYY-MM")
+            txn.budget_period_override = override
+            db.commit()
+
+    if "note" in provided_fields:
+        txn = db.query(models.BankTransaction).filter(
+            models.BankTransaction.id == transaction_id,
+            models.BankTransaction.user_id == current_user.id,
+        ).first()
+        if txn:
+            txn.note = update.note or None
+            db.commit()
+
+    if update.create_rule and "category" in provided_fields:
+        txn = db.query(models.BankTransaction).filter(
+            models.BankTransaction.id == transaction_id,
+            models.BankTransaction.user_id == current_user.id,
+        ).first()
+        if txn and txn.category:
+            pattern = (txn.description or "")[:50]
+            db.add(
+                models.CategorizationRule(
+                    user_id=current_user.id,
+                    pattern=pattern,
+                    category=txn.category,
+                    priority=10,
+                    created_from_correction=True,
+                    transaction_type=txn.transaction_type,
+                )
+            )
+            db.commit()
+
+    if not (
+        "category" in provided_fields
+        or "hidden" in provided_fields
+        or "funded_by_manual_account_id" in provided_fields
+        or "funded_amount" in provided_fields
+        or "budget_period_override" in provided_fields
+        or "note" in provided_fields
+        or "create_rule" in provided_fields
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Provide at least one of: category, hidden",
+            detail="Provide at least one of: category, hidden, funded_by_manual_account_id",
         )
 
     transaction = db.query(models.BankTransaction).filter(
@@ -952,9 +1206,8 @@ async def update_transaction(
         models.BankTransaction.user_id == current_user.id
     ).first()
 
-    links = get_links_for_transaction(db, current_user.id, transaction.id)
-    links_by_debit, link_by_credit = _build_link_indexes(links)
-    return serialize_transaction(transaction, links_by_debit, link_by_credit)
+    serialized = serialize_transactions(db, current_user.id, [transaction])
+    return serialized[0]
 
 
 @router.get("/transactions/{transaction_id}/links", response_model=TransactionLinksResponse)
@@ -1013,6 +1266,7 @@ async def create_link_for_transaction(
         debit_transaction_id=debit_id,
         credit_transaction_id=credit_id,
         amount=body.amount,
+        link_type=body.link_type,
     )
     fresh_links = get_links_for_transaction(db, current_user.id, transaction_id)
     created = next((l for l in fresh_links if l.id == link.id), None)
@@ -1068,6 +1322,12 @@ async def categorize_transaction_with_ai(
     if not transaction:
         raise HTTPException(status_code=404, detail="Transaction not found")
 
+    if transaction.user_corrected or getattr(transaction, "category_source", None) in ("rule", "user", "pending"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This category was set by a rule, the user, or a pending pre-assignment and cannot be overwritten by AI",
+        )
+
     if not current_user.openrouter_api_key:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1090,6 +1350,7 @@ async def categorize_transaction_with_ai(
         # Update transaction (but don't mark as user_corrected since it's AI)
         transaction.category = categorization['category']
         transaction.ai_category_confidence = categorization['confidence']
+        transaction.category_source = "ai"
         # Note: We intentionally DON'T set user_corrected=True here
         # This allows users to apply rules later if they want
 
@@ -1206,13 +1467,20 @@ async def create_rule(
             detail=f"Invalid category. Must be one of: {', '.join(valid_categories)}"
         )
     _validate_rule_transaction_type(rule.transaction_type)
+    from ..rule_matching import validate_rule_pattern
+    validate_rule_pattern(rule.pattern)
+    _validate_rule_account(db, current_user.id, rule.account_id)
+    _validate_rule_amounts(rule.amount_min, rule.amount_max)
 
     new_rule = models.CategorizationRule(
         user_id=current_user.id,
         pattern=rule.pattern,
         category=rule.category,
         priority=rule.priority,
-        transaction_type=rule.transaction_type
+        transaction_type=rule.transaction_type,
+        account_id=rule.account_id,
+        amount_min=rule.amount_min,
+        amount_max=rule.amount_max,
     )
 
     db.add(new_rule)
@@ -1249,6 +1517,17 @@ async def update_rule(
     if "transaction_type" in update.model_fields_set:
         _validate_rule_transaction_type(update.transaction_type)
         rule.transaction_type = update.transaction_type
+    if "account_id" in update.model_fields_set:
+        _validate_rule_account(db, current_user.id, update.account_id)
+        rule.account_id = update.account_id
+    if "amount_min" in update.model_fields_set or "amount_max" in update.model_fields_set:
+        amount_min = update.amount_min if "amount_min" in update.model_fields_set else rule.amount_min
+        amount_max = update.amount_max if "amount_max" in update.model_fields_set else rule.amount_max
+        _validate_rule_amounts(amount_min, amount_max)
+        if "amount_min" in update.model_fields_set:
+            rule.amount_min = update.amount_min
+        if "amount_max" in update.model_fields_set:
+            rule.amount_max = update.amount_max
 
     db.commit()
     db.refresh(rule)
@@ -1310,12 +1589,24 @@ async def preview_apply_rules_to_all(
 
     uncategorized_count = 0
     for txn in uncategorized_txns:
-        if get_matching_rule(txn.description, txn.transaction_type, valid_rules):
+        if get_matching_rule(
+            txn.description,
+            txn.transaction_type,
+            valid_rules,
+            amount=txn.amount,
+            account_id=txn.account_id,
+        ):
             uncategorized_count += 1
 
     conflicts: List[ConflictPreviewItem] = []
     for txn in categorized_txns:
-        rule = get_matching_rule(txn.description, txn.transaction_type, valid_rules)
+        rule = get_matching_rule(
+            txn.description,
+            txn.transaction_type,
+            valid_rules,
+            amount=txn.amount,
+            account_id=txn.account_id,
+        )
         if not rule:
             continue
         proposed_category = rule.category
@@ -1410,7 +1701,13 @@ async def apply_rules_to_existing_transactions(
 
     categorized_count = 0
     for txn in uncategorized_txns:
-        rule = get_matching_rule(txn.description, txn.transaction_type, valid_rules)
+        rule = get_matching_rule(
+            txn.description,
+            txn.transaction_type,
+            valid_rules,
+            amount=txn.amount,
+            account_id=txn.account_id,
+        )
         if rule is not None:
             txn.category = rule.category
             txn.ai_category_confidence = 1.0
@@ -1427,7 +1724,13 @@ async def apply_rules_to_existing_transactions(
         ).all()
 
         for txn in conflict_txns:
-            rule = get_matching_rule(txn.description, txn.transaction_type, valid_rules)
+            rule = get_matching_rule(
+                txn.description,
+                txn.transaction_type,
+                valid_rules,
+                amount=txn.amount,
+                account_id=txn.account_id,
+            )
             if rule:
                 txn.category = rule.category
                 txn.ai_category_confidence = 1.0

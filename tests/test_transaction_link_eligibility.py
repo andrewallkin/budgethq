@@ -59,7 +59,7 @@ class TestEligibleSavingsFundingTransfer:
     def test_primary_account_named_reference(self):
         credit = _Credit("MEIDUM COSTS TRANSFER")
         account = _Account(is_primary=True)
-        assert is_eligible_savings_funding_transfer(credit, account)
+        assert not is_eligible_savings_funding_transfer(credit, account)
 
     def test_non_primary_rejected(self):
         credit = _Credit("MEIDUM COSTS TRANSFER")
@@ -78,15 +78,36 @@ class TestEligibleSavingsFundingTransfer:
         assert credit_may_link_to_debit(credit, None)
 
 
+def test_refund_is_not_treated_as_internal_transfer_when_amount_coincides():
+    from datetime import datetime
+
+    from app.transaction_link_eligibility import is_internal_own_account_transfer
+
+    credit = MagicMock(
+        transaction_type="CREDIT",
+        category="refund",
+        description="WOOLWORTHS REFUND",
+        amount=200.0,
+        account_id=1,
+        transaction_date=datetime(2026, 12, 17),
+    )
+    db = MagicMock()
+    db.query.return_value.filter.return_value.all.return_value = [
+        MagicMock(amount=-200.0, account_id=2)
+    ]
+    assert is_internal_own_account_transfer(db, 1, credit) is False
+
+
 class TestValidateLinkableCredit:
     def test_routine_transfer_raises(self):
         credit = _Credit("VF DEC REPAYMENT EXTRA TRANSFER")
         db = MagicMock()
         db.query.return_value.filter.return_value.first.return_value = _Account(is_primary=True)
+        db.query.return_value.filter.return_value.all.return_value = []
         with pytest.raises(HTTPException) as exc:
             validate_linkable_credit(db, 1, credit)
         assert exc.value.status_code == 400
-        assert "Routine transfer" in exc.value.detail
+        assert "Internal transfers" in exc.value.detail
 
 
 class TestCreateTransactionLinkTransfer:
@@ -117,8 +138,9 @@ class TestCreateTransactionLinkTransfer:
 
         db.query.side_effect = query_side_effect
 
-        link = create_transaction_link(db, 1, debit_transaction_id=88, credit_transaction_id=9)
-        assert link.amount == 492.90
+        with pytest.raises(HTTPException) as exc:
+            create_transaction_link(db, 1, debit_transaction_id=88, credit_transaction_id=9)
+        assert exc.value.status_code == 400
 
     def test_routine_transfer_credit_rejected(self):
         debit = MagicMock(id=88, amount=-655.0, transaction_type="DEBIT")

@@ -17,6 +17,9 @@ def _rule(pattern, category="refund", transaction_type=None):
     r.pattern = pattern
     r.category = category
     r.transaction_type = transaction_type
+    r.account_id = None
+    r.amount_min = None
+    r.amount_max = None
     return r
 
 
@@ -45,6 +48,16 @@ def test_invalid_regex_falls_back_to_substring():
 def test_priority_order_first_match_wins():
     a, b = _rule("WOOL", "groceries"), _rule("WOOL", "shopping_clothing")
     assert rule_matching.get_matching_rule("WOOLSWORTH", "DEBIT", [a, b]) is a
+
+
+def test_account_and_amount_filters_must_match():
+    rule = _rule("WOOL", "groceries")
+    rule.account_id = 3
+    rule.amount_min = 50
+    rule.amount_max = 80
+    assert rule_matching.get_matching_rule("WOOLSWORTH", "DEBIT", [rule], amount=-60, account_id=3) is rule
+    assert rule_matching.get_matching_rule("WOOLSWORTH", "DEBIT", [rule], amount=-60, account_id=4) is None
+    assert rule_matching.get_matching_rule("WOOLSWORTH", "DEBIT", [rule], amount=-20, account_id=3) is None
 
 
 def _make_client(db, user):

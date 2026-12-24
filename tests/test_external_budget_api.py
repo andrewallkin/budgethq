@@ -131,14 +131,21 @@ class TestBudgetComparison:
             linked_offset_total = 320.0
             linked_refund_reimbursement_offset_total = 320.0
             linked_savings_funding_total = 0.0
+            linked_pass_through_total = 0.0
+            goal_save_funded_total = 0.0
+            tiers = {
+                "fixed": {"budgeted": 0.0, "spent": 0.0, "remaining": 0.0, "rows": []},
+                "disposable": {"budgeted": 7000.0, "spent": 7450.50, "remaining": -450.50, "rows": []},
+            }
 
         db = MagicMock()
         db.query.side_effect = [budget_query]
         txn_query = MagicMock()
         txn_query.all.return_value = []
 
-        with patch("app.routers.external_budget.get_period_dates_for_end_month",
+        with patch("app.budget_period.resolve_period_dates",
                    return_value=(date(2026, 9, 22), date(2026, 10, 21))), \
+             patch("app.budget_period.load_transactions_overridden_into_period", return_value=[]), \
              patch("app.routers.external_budget.build_transactions_query", return_value=txn_query), \
              patch("app.routers.external_budget.build_budget_comparison", return_value=_Summary()):
             client = _make_client(db, user=user)
@@ -163,8 +170,9 @@ class TestBudgetComparison:
         txn_query = MagicMock()
         txn_query.all.return_value = []
 
-        with patch("app.routers.external_budget.get_current_period",
-                   return_value=(date(2026, 10, 1), date(2026, 10, 31))), \
+        with patch("app.budget_period.get_current_period_for_user",
+                   return_value=(date(2026, 10, 1), date(2026, 10, 31), 2026, 10)), \
+             patch("app.budget_period.load_transactions_overridden_into_period", return_value=[]), \
              patch("app.routers.external_budget.build_transactions_query", return_value=txn_query), \
              patch("app.routers.external_budget.build_budget_comparison", return_value=None):
             client = _make_client(db, user=user)
