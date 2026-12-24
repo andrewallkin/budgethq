@@ -286,7 +286,9 @@ export default function AddETFModal({
                                 placeholder="0"
                                 className={fieldInput}
                             />
-                            <p className={fieldHint}>Can be 0 if planning to buy</p>
+                            <p className={fieldHint}>
+                                Can be 0 if planning to buy. Shares above 0 spend cash in this account.
+                            </p>
                         </div>
                         {!allocationOptional && (
                             <div>

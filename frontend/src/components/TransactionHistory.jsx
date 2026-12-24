@@ -56,8 +56,9 @@ export default function TransactionHistory({
             }))
             let cashEntries = []
             if (portfolioId) {
-                const cashRes = await axios.get(`/api/investments/${portfolioId}/cash/movements`)
-                cashEntries = (cashRes.data || [])
+                try {
+                    const cashRes = await axios.get(`/api/investments/${portfolioId}/cash/movements`)
+                    cashEntries = (cashRes.data || [])
                     .filter((m) => ['FUND', 'WITHDRAW', 'ADJUST', 'CONTRIBUTION'].includes(m.movement_type))
                     .map((m) => ({
                         id: m.id,
@@ -78,6 +79,9 @@ export default function TransactionHistory({
                         created_at: m.created_at,
                         deletable: ['FUND', 'WITHDRAW', 'ADJUST'].includes(m.movement_type),
                     }))
+                } catch (cashErr) {
+                    console.error('Failed to fetch cash movements:', cashErr)
+                }
             }
             const allTransactions = [...etfTransactions, ...cashEntries].sort((a, b) => {
                 const dateA = a.created_at ? new Date(a.created_at) : new Date(a.transaction_date)
@@ -223,6 +227,18 @@ export default function TransactionHistory({
                                         {tx.jse_ticker && (
                                             <div className="truncate font-mono text-xs text-[var(--paper-muted)]">
                                                 {tx.jse_ticker}
+                                            </div>
+                                        )}
+                                        {!isCash && !isAdjust && (tx.fees > 0 || tx.proceeds_destination) && (
+                                            <div className="truncate text-xs text-[var(--paper-muted)]">
+                                                {tx.fees > 0 ? `Fees ${formatCurrency(tx.fees, currencyFormatOpts)}` : null}
+                                                {tx.fees > 0 && tx.proceeds_destination ? ' · ' : null}
+                                                {tx.transaction_type === 'SELL' && tx.proceeds_destination === 'cash'
+                                                    ? 'Kept as cash'
+                                                    : null}
+                                                {tx.transaction_type === 'SELL' && tx.proceeds_destination === 'withdraw'
+                                                    ? 'Withdrawn'
+                                                    : null}
                                             </div>
                                         )}
                                     </td>

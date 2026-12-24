@@ -358,6 +358,11 @@ async def delete_investment(
     ).first()
     if has_holdings:
         raise HTTPException(status_code=400, detail="Portfolio still has holdings. Remove holdings before deleting.")
+    if float(portfolio.cash_balance or 0) > 0.005:
+        raise HTTPException(
+            status_code=400,
+            detail="Portfolio still has cash. Withdraw or adjust cash to zero before deleting.",
+        )
 
     db.query(models.UserSheet).filter(
         models.UserSheet.user_id == current_user.id,

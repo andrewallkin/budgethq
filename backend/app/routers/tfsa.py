@@ -16,6 +16,16 @@ from ..portfolio_cash import (
     reverse_contribution_for_deposit,
 )
 from ..portfolio_service import ensure_default_tfsa_portfolio
+from .. import history
+
+
+def _snapshot_portfolio_cash(db: Session, user_id: int, portfolio_id: int) -> None:
+    try:
+        history.record_manual_portfolio_snapshot(
+            db, user_id, portfolio_id, snapshot_type="manual"
+        )
+    except Exception as exc:
+        logger.warning("Failed to snapshot portfolio after TFSA cash change: %s", exc)
 
 # TFSA Contribution Models
 class TFSADepositBase(BaseModel):
@@ -146,6 +156,7 @@ async def save_tfsa_contributions(
     try:
         for item in incoming:
             matched = None
+            # Client-side temp ids (Date.now()) are not database ids.
             if item["id"] and item["id"] in existing_by_id:
                 matched = existing_by_id[item["id"]]
             else:
@@ -196,6 +207,12 @@ async def save_tfsa_contributions(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     db.commit()
+    if tfsa_portfolio:
+        _snapshot_portfolio_cash(db, current_user.id, tfsa_portfolio.id)
+    saved_deposits = db.query(models.TFSADeposit).filter(
+        models.TFSADeposit.user_id == current_user.id,
+        models.TFSADeposit.financial_year_start == utils.get_sa_financial_year_start(),
+    ).all()
     logger.info(
         "TFSA contributions saved",
         extra={
@@ -204,4 +221,14 @@ async def save_tfsa_contributions(
             "deposit_count": len(data.deposits),
         },
     )
-    return {"status": "success"}
+    return {
+        "status": "success",
+        "deposits": [
+            {
+                "id": d.id,
+                "amount": d.amount,
+                "date": d.deposit_date.isoformat() if d.deposit_date else None,
+            }
+            for d in saved_deposits
+        ],
+    }

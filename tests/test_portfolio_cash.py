@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
@@ -14,18 +14,31 @@ from app.history import calculate_portfolio_value  # noqa: E402
 from app.portfolio_cash import (  # noqa: E402
     PortfolioCashError,
     adjust_cash,
+    adjust_contribution_amount,
     apply_buy_cash,
     apply_sell_cash,
     cash_balance_of,
     credit_tfsa_contribution,
+    ensure_cash_for_buy,
     fund_cash,
+    holding_buy_cost,
+    reverse_contribution_for_deposit,
+    reverse_holding_trade_cash,
     reverse_trade_cash,
+    reverse_user_cash_movement,
     withdraw_cash,
 )
 
 
 def create_test_session():
     engine = create_engine("sqlite:///:memory:")
+
+    @event.listens_for(engine, "connect")
+    def _enable_sqlite_fks(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
     models.Base.metadata.create_all(bind=engine)
     SessionLocal = sessionmaker(bind=engine)
     return SessionLocal()
@@ -256,3 +269,149 @@ def test_delete_keep_as_cash_sell_blocked_when_cash_already_spent():
     apply_buy_cash(db, portfolio, buy)
     with pytest.raises(PortfolioCashError, match="negative"):
         reverse_trade_cash(db, portfolio, sell)
+
+
+def _movement_count(db, portfolio_id):
+    return (
+        db.query(models.PortfolioCashMovement)
+        .filter(models.PortfolioCashMovement.portfolio_id == portfolio_id)
+        .count()
+    )
+
+
+def test_reverse_buy_restores_cash_without_adjust_row():
+    db = create_test_session()
+    user, portfolio, holding = create_portfolio(db, cash=200)
+    tx = models.ETFTransaction(
+        user_id=user.id,
+        portfolio_id=portfolio.id,
+        holding_id=holding.id,
+        transaction_type="BUY",
+        shares=1,
+        price_per_share=100,
+        total_value=100,
+        fees=0,
+        transaction_date=datetime.utcnow(),
+    )
+    db.add(tx)
+    db.flush()
+    apply_buy_cash(db, portfolio, tx)
+    reverse_trade_cash(db, portfolio, tx)
+    db.flush()
+    db.delete(tx)
+    db.commit()
+    assert cash_balance_of(portfolio) == pytest.approx(200)
+    assert _movement_count(db, portfolio.id) == 0
+
+
+def test_reverse_keep_as_cash_sell_can_delete_transaction():
+    db = create_test_session()
+    user, portfolio, holding = create_portfolio(db, cash=0)
+    tx = models.ETFTransaction(
+        user_id=user.id,
+        portfolio_id=portfolio.id,
+        holding_id=holding.id,
+        transaction_type="SELL",
+        shares=1,
+        price_per_share=100,
+        total_value=100,
+        fees=0,
+        proceeds_destination="cash",
+        transaction_date=datetime.utcnow(),
+    )
+    db.add(tx)
+    db.flush()
+    apply_sell_cash(db, portfolio, tx)
+    reverse_trade_cash(db, portfolio, tx)
+    db.flush()
+    db.delete(tx)
+    db.commit()
+    assert cash_balance_of(portfolio) == pytest.approx(0)
+    assert _movement_count(db, portfolio.id) == 0
+
+
+def test_delete_fund_does_not_leave_adjust_row():
+    db = create_test_session()
+    user, portfolio, _holding = create_portfolio(db, cash=10)
+    movement = fund_cash(db, portfolio, user_id=user.id, amount=15)
+    db.flush()
+    reverse_user_cash_movement(db, portfolio, movement)
+    db.commit()
+    assert cash_balance_of(portfolio) == pytest.approx(10)
+    leftover = (
+        db.query(models.PortfolioCashMovement)
+        .filter(models.PortfolioCashMovement.portfolio_id == portfolio.id)
+        .all()
+    )
+    assert leftover == []
+
+
+def test_add_holding_buy_requires_cash():
+    db = create_test_session()
+    _user, portfolio, _holding = create_portfolio(db, cash=50)
+    with pytest.raises(PortfolioCashError, match="Not enough cash"):
+        ensure_cash_for_buy(portfolio, holding_buy_cost(2, 100, None))
+    ensure_cash_for_buy(portfolio, holding_buy_cost(0.5, 100, None))
+
+
+def test_legacy_contribution_edit_does_not_invent_cash():
+    db = create_test_session()
+    user, portfolio, _holding = create_portfolio(db, cash=0)
+    deposit = models.TFSADeposit(
+        user_id=user.id,
+        amount=500,
+        financial_year_start=2026,
+    )
+    db.add(deposit)
+    db.commit()
+    db.refresh(deposit)
+    adjust_contribution_amount(db, portfolio, deposit, 600)
+    assert cash_balance_of(portfolio) == pytest.approx(0)
+
+
+def test_contribution_delete_reverses_cash_and_clears_link():
+    db = create_test_session()
+    user, portfolio, _holding = create_portfolio(db, cash=0)
+    deposit = models.TFSADeposit(
+        user_id=user.id,
+        amount=250,
+        financial_year_start=2026,
+    )
+    db.add(deposit)
+    db.flush()
+    credit_tfsa_contribution(
+        db, portfolio, user_id=user.id, amount=250, deposit_id=deposit.id
+    )
+    reverse_contribution_for_deposit(db, portfolio, deposit)
+    db.flush()
+    db.delete(deposit)
+    db.commit()
+    assert cash_balance_of(portfolio) == pytest.approx(0)
+    assert _movement_count(db, portfolio.id) == 0
+
+
+def test_holding_delete_reverses_buy_cash():
+    db = create_test_session()
+    user, portfolio, holding = create_portfolio(db, cash=300)
+    tx = models.ETFTransaction(
+        user_id=user.id,
+        portfolio_id=portfolio.id,
+        holding_id=holding.id,
+        transaction_type="BUY",
+        shares=1,
+        price_per_share=100,
+        total_value=100,
+        fees=0,
+        transaction_date=datetime.utcnow(),
+    )
+    db.add(tx)
+    db.flush()
+    apply_buy_cash(db, portfolio, tx)
+    reverse_holding_trade_cash(db, portfolio, holding.id)
+    db.flush()
+    db.query(models.ETFTransaction).filter(
+        models.ETFTransaction.holding_id == holding.id
+    ).delete()
+    db.delete(holding)
+    db.commit()
+    assert cash_balance_of(portfolio) == pytest.approx(300)

@@ -328,7 +328,7 @@ export default function TFSAPortfolio({
         if (!isTfsa) return
         setIsSaving(true)
         try {
-            await axios.post('/api/tfsa/contributions', {
+            const res = await axios.post('/api/tfsa/contributions', {
                 historical_contributions: historicalContributions.map(h => ({
                     id: h.id,
                     financial_year: h.financial_year,
@@ -344,6 +344,14 @@ export default function TFSAPortfolio({
                 financial_year_start: financialYearStart,
                 current_financial_year_start: financialYearStart
             })
+            if (Array.isArray(res.data?.deposits)) {
+                setDeposits(res.data.deposits.map(d => ({
+                    id: d.id,
+                    amount: d.amount,
+                    date: d.date
+                })))
+            }
+            setHasUserEditedContributions(false)
             await fetchCashBalance()
             setTransactionRefresh(prev => prev + 1)
         } catch (err) {
@@ -1462,6 +1470,8 @@ export default function TFSAPortfolio({
                 onClose={() => setShowAddETFModal(false)}
                 onSuccess={() => {
                     fetchHoldings()
+                    fetchCashBalance()
+                    setTransactionRefresh(prev => prev + 1)
                 }}
             />
 

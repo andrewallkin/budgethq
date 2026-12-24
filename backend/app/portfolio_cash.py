@@ -43,6 +43,13 @@ def _ensure_non_negative(balance: float) -> float:
     return 0.0 if abs(rounded) < CASH_EPSILON else rounded
 
 
+def apply_cash_balance(portfolio: models.InvestmentPortfolio, delta: float) -> float:
+    """Apply a signed cash delta without writing a ledger row."""
+    new_balance = _ensure_non_negative(cash_balance_of(portfolio) + float(delta))
+    portfolio.cash_balance = new_balance
+    return new_balance
+
+
 def apply_cash_delta(
     db: Session,
     portfolio: models.InvestmentPortfolio,
@@ -56,8 +63,7 @@ def apply_cash_delta(
     stored_amount: Optional[float] = None,
 ) -> models.PortfolioCashMovement:
     """Apply a signed cash delta and record the movement."""
-    new_balance = _ensure_non_negative(cash_balance_of(portfolio) + float(delta))
-    portfolio.cash_balance = new_balance
+    new_balance = apply_cash_balance(portfolio, delta)
     amount = stored_amount if stored_amount is not None else abs(money(delta))
     movement = models.PortfolioCashMovement(
         user_id=user_id,
@@ -190,15 +196,7 @@ def reverse_contribution_for_deposit(
     movement = contribution_movement_for_deposit(db, deposit.id)
     if not movement:
         return
-    apply_cash_delta(
-        db,
-        portfolio,
-        user_id=deposit.user_id,
-        movement_type=MOVEMENT_ADJUST,
-        delta=-money(movement.amount),
-        tfsa_deposit_id=deposit.id,
-        stored_amount=-money(movement.amount),
-    )
+    apply_cash_balance(portfolio, -money(movement.amount))
     db.delete(movement)
 
 
@@ -214,16 +212,9 @@ def adjust_contribution_amount(
     delta = money(new_amount) - money(movement.amount)
     if abs(delta) < CASH_EPSILON:
         return
-    apply_cash_delta(
-        db,
-        portfolio,
-        user_id=deposit.user_id,
-        movement_type=MOVEMENT_ADJUST,
-        delta=delta,
-        tfsa_deposit_id=deposit.id,
-        stored_amount=delta,
-    )
+    new_balance = apply_cash_balance(portfolio, delta)
     movement.amount = money(new_amount)
+    movement.cash_balance_after = new_balance
 
 
 def validate_trade_fees(fees: Optional[float], gross: float, *, is_sell: bool) -> float:
@@ -295,7 +286,12 @@ def movement_for_transaction(
 ) -> Optional[models.PortfolioCashMovement]:
     return (
         db.query(models.PortfolioCashMovement)
-        .filter(models.PortfolioCashMovement.etf_transaction_id == transaction_id)
+        .filter(
+            models.PortfolioCashMovement.etf_transaction_id == transaction_id,
+            models.PortfolioCashMovement.movement_type.in_(
+                (MOVEMENT_BUY_SPEND, MOVEMENT_SELL_PROCEEDS)
+            ),
+        )
         .first()
     )
 
@@ -314,16 +310,38 @@ def reverse_trade_cash(
         delta = -money(movement.amount)
     else:
         return
-    apply_cash_delta(
-        db,
-        portfolio,
-        user_id=transaction.user_id,
-        movement_type=MOVEMENT_ADJUST,
-        delta=delta,
-        etf_transaction_id=transaction.id,
-        stored_amount=delta,
-    )
+    apply_cash_balance(portfolio, delta)
     db.delete(movement)
+
+
+def reverse_holding_trade_cash(
+    db: Session,
+    portfolio: models.InvestmentPortfolio,
+    holding_id: int,
+) -> None:
+    transactions = (
+        db.query(models.ETFTransaction)
+        .filter(
+            models.ETFTransaction.holding_id == holding_id,
+            models.ETFTransaction.portfolio_id == portfolio.id,
+        )
+        .all()
+    )
+    movements = []
+    net_delta = 0.0
+    for transaction in transactions:
+        movement = movement_for_transaction(db, transaction.id)
+        if not movement:
+            continue
+        movements.append(movement)
+        if movement.movement_type == MOVEMENT_BUY_SPEND:
+            net_delta += money(movement.amount)
+        elif movement.movement_type == MOVEMENT_SELL_PROCEEDS:
+            net_delta -= money(movement.amount)
+    if movements:
+        apply_cash_balance(portfolio, net_delta)
+        for movement in movements:
+            db.delete(movement)
 
 
 def reverse_user_cash_movement(
@@ -339,15 +357,27 @@ def reverse_user_cash_movement(
         delta = money(movement.amount)
     else:
         delta = -money(movement.amount)
-    apply_cash_delta(
-        db,
-        portfolio,
-        user_id=movement.user_id,
-        movement_type=MOVEMENT_ADJUST,
-        delta=delta,
-        stored_amount=delta,
-    )
+    apply_cash_balance(portfolio, delta)
     db.delete(movement)
+
+
+def holding_buy_cost(
+    shares: Optional[float],
+    price: Optional[float],
+    cost_basis: Optional[float],
+) -> float:
+    if cost_basis is not None and float(cost_basis) > 0:
+        return money(cost_basis)
+    if shares and price:
+        return money(float(shares) * float(price))
+    return 0.0
+
+
+def ensure_cash_for_buy(portfolio: models.InvestmentPortfolio, buy_cost: float) -> None:
+    if money(buy_cost) - cash_balance_of(portfolio) > CASH_EPSILON:
+        raise PortfolioCashError(
+            "Not enough cash in this account. Fund, contribute, or adjust cash first."
+        )
 
 
 def default_tfsa_portfolio(db: Session, user_id: int) -> Optional[models.InvestmentPortfolio]:

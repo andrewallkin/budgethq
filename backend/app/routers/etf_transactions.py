@@ -323,6 +323,7 @@ async def delete_etf_transaction(
     try:
         reverse_trade_cash(db, portfolio, transaction)
     except PortfolioCashError as exc:
+        db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # Reverse the transaction effects

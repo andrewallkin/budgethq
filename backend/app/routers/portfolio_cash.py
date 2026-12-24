@@ -2,11 +2,11 @@ import logging
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from .. import auth, database, models
+from .. import auth, database, history, models
 from ..portfolio_cash import (
     USER_CASH_ACTIONS,
     PortfolioCashError,
@@ -45,6 +45,15 @@ def _parse_movement_date(raw: Optional[str]) -> datetime:
 
 def _portfolio_or_404(db: Session, user_id: int, portfolio_id: int) -> models.InvestmentPortfolio:
     return resolve_user_portfolio(db, user_id, portfolio_id=portfolio_id)
+
+
+def _snapshot_portfolio_cash(db: Session, user_id: int, portfolio_id: int) -> None:
+    try:
+        history.record_manual_portfolio_snapshot(
+            db, user_id, portfolio_id, snapshot_type="manual"
+        )
+    except Exception as exc:
+        logger.warning("Failed to snapshot portfolio after cash change: %s", exc)
 
 
 def _movement_payload(movement: models.PortfolioCashMovement) -> dict:
@@ -116,6 +125,7 @@ async def fund_portfolio_cash(
     except PortfolioCashError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _snapshot_portfolio_cash(db, current_user.id, portfolio.id)
     logger.info("Portfolio cash funded", extra={"user_id": current_user.id, "portfolio_id": portfolio.id})
     return {"cash_balance": cash_balance_of(portfolio), "movement": _movement_payload(movement)}
 
@@ -142,6 +152,7 @@ async def withdraw_portfolio_cash(
     except PortfolioCashError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _snapshot_portfolio_cash(db, current_user.id, portfolio.id)
     logger.info("Portfolio cash withdrawn", extra={"user_id": current_user.id, "portfolio_id": portfolio.id})
     return {"cash_balance": cash_balance_of(portfolio), "movement": _movement_payload(movement)}
 
@@ -168,6 +179,7 @@ async def adjust_portfolio_cash(
     except PortfolioCashError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _snapshot_portfolio_cash(db, current_user.id, portfolio.id)
     logger.info("Portfolio cash adjusted", extra={"user_id": current_user.id, "portfolio_id": portfolio.id})
     return {"cash_balance": cash_balance_of(portfolio), "movement": _movement_payload(movement)}
 
@@ -203,4 +215,5 @@ async def delete_portfolio_cash_movement(
     except PortfolioCashError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _snapshot_portfolio_cash(db, current_user.id, portfolio.id)
     return {"cash_balance": cash_balance_of(portfolio)}
