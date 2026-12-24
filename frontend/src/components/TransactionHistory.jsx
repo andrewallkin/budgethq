@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react'
-import { TrendingUp, TrendingDown, ChevronDown, ChevronUp, Trash2, AlertCircle } from 'lucide-react'
+import { TrendingUp, TrendingDown, ChevronDown, ChevronUp, Trash2, AlertCircle, SlidersHorizontal } from 'lucide-react'
 import axios from 'axios'
 import ConfirmModal from './ConfirmModal'
 import { formatCurrency, formatNumber, formatDateSafe } from '../utils/numberFormatting'
+import { formatSignedShareDelta } from '../utils/shareAdjustment'
 import BlurredValue from './BlurredValue'
 import {
     PaperCard,
@@ -144,7 +145,12 @@ export default function TransactionHistory({
                     <tbody className={paperDivider}>
                         {displayedTransactions.map((tx) => {
                             const isBuy = tx.transaction_type === 'BUY'
-                            const typeTone = isBuy ? 'text-[var(--paper-olive)]' : 'text-[var(--paper-brick)]'
+                            const isAdjust = tx.transaction_type === 'ADJUST'
+                            const typeTone = isAdjust
+                                ? 'text-[var(--paper-ink)]'
+                                : isBuy
+                                  ? 'text-[var(--paper-olive)]'
+                                  : 'text-[var(--paper-brick)]'
 
                             return (
                                 <tr key={`${tx.type}-${tx.id}`} className={paperTableRow}>
@@ -157,7 +163,9 @@ export default function TransactionHistory({
                                     </td>
                                     <td className="px-2 py-2">
                                         <span className={`inline-flex items-center gap-0.5 text-xs font-medium ${typeTone}`}>
-                                            {isBuy ? (
+                                            {isAdjust ? (
+                                                <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+                                            ) : isBuy ? (
                                                 <TrendingUp className="h-3 w-3" aria-hidden="true" />
                                             ) : (
                                                 <TrendingDown className="h-3 w-3" aria-hidden="true" />
@@ -173,22 +181,36 @@ export default function TransactionHistory({
                                             </div>
                                         )}
                                     </td>
-                                    <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-[var(--paper-ink)]">
+                                    <td className={`whitespace-nowrap px-2 py-2 text-right tabular-nums ${isAdjust ? paperMoneyTone(tx.shares) : 'text-[var(--paper-ink)]'}`}>
                                         <BlurredValue>
-                                            {formatNumber(tx.shares, {
-                                                minimumFractionDigits: 0,
-                                                maximumFractionDigits: 4,
-                                            })}
+                                            {isAdjust
+                                                ? formatSignedShareDelta(tx.shares, formatNumber)
+                                                : formatNumber(tx.shares, {
+                                                      minimumFractionDigits: 0,
+                                                      maximumFractionDigits: 4,
+                                                  })}
                                         </BlurredValue>
                                     </td>
                                     <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-[var(--paper-muted)]">
-                                        <BlurredValue>{formatCurrency(tx.price_per_share, currencyFormatOpts)}</BlurredValue>
+                                        {isAdjust ? (
+                                            '—'
+                                        ) : (
+                                            <BlurredValue>{formatCurrency(tx.price_per_share, currencyFormatOpts)}</BlurredValue>
+                                        )}
                                     </td>
                                     <td
-                                        className={`whitespace-nowrap px-2 py-2 text-right tabular-nums font-medium ${paperMoneyTone(isBuy ? -1 : 1)}`}
+                                        className={`whitespace-nowrap px-2 py-2 text-right tabular-nums font-medium ${
+                                            isAdjust ? 'text-[var(--paper-muted)]' : paperMoneyTone(isBuy ? -1 : 1)
+                                        }`}
                                     >
-                                        {isBuy ? '−' : '+'}
-                                        <BlurredValue>{formatCurrency(tx.total_value, currencyFormatOpts)}</BlurredValue>
+                                        {isAdjust ? (
+                                            '—'
+                                        ) : (
+                                            <>
+                                                {isBuy ? '−' : '+'}
+                                                <BlurredValue>{formatCurrency(tx.total_value, currencyFormatOpts)}</BlurredValue>
+                                            </>
+                                        )}
                                     </td>
                                     <td className="px-1 py-1 text-center">
                                         <button
@@ -240,22 +262,35 @@ export default function TransactionHistory({
                 title={transactionDeleteModalTitle}
                 message={
                     transactionToDelete
-                        ? `Are you sure you want to delete this ${transactionToDelete.transaction_type} transaction?`
+                        ? `Are you sure you want to delete this ${
+                              transactionToDelete.transaction_type === 'ADJUST'
+                                  ? 'share adjustment'
+                                  : `${transactionToDelete.transaction_type} transaction`
+                          }?`
                         : ''
                 }
                 details={
                     transactionToDelete
                         ? [
-                              `This will reverse the ${
-                                  transactionToDelete.transaction_type === 'BUY' ? 'purchase' : 'sale'
-                              } of ${formatNumber(transactionToDelete.shares, {
-                                  minimumFractionDigits: 0,
-                                  maximumFractionDigits: 4,
-                              })} shares`,
-                              `Holding shares will be ${
-                                  transactionToDelete.transaction_type === 'BUY' ? 'reduced' : 'increased'
-                              }`,
-                              'Cost basis will be recalculated',
+                              transactionToDelete.transaction_type === 'ADJUST'
+                                  ? `This will reverse the share-count change of ${formatSignedShareDelta(
+                                        transactionToDelete.shares,
+                                        formatNumber
+                                    )} shares`
+                                  : `This will reverse the ${
+                                        transactionToDelete.transaction_type === 'BUY' ? 'purchase' : 'sale'
+                                    } of ${formatNumber(transactionToDelete.shares, {
+                                        minimumFractionDigits: 0,
+                                        maximumFractionDigits: 4,
+                                    })} shares`,
+                              transactionToDelete.transaction_type === 'ADJUST'
+                                  ? 'Holding shares and cost basis will be restored'
+                                  : `Holding shares will be ${
+                                        transactionToDelete.transaction_type === 'BUY' ? 'reduced' : 'increased'
+                                    }`,
+                              transactionToDelete.transaction_type === 'ADJUST'
+                                  ? 'The adjustment will be removed from this history'
+                                  : 'Cost basis will be recalculated',
                           ]
                         : []
                 }

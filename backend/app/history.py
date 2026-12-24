@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from . import models
+from .etf_share_adjustment import scaled_cost_basis
 from .utils import get_sast_now, get_sa_financial_year_start
 
 
@@ -71,6 +72,7 @@ def update_cost_basis_for_transaction(db: Session, holding_id: int, transaction_
     
     - BUY: Adds transaction value to existing cost_basis
     - SELL: Reduces cost_basis proportionally (weighted average method)
+    - ADJUST: Scales cost_basis with the new share count so average cost stays the same
     
     This preserves any initial cost_basis set during CSV import.
     """
@@ -103,6 +105,11 @@ def update_cost_basis_for_transaction(db: Session, holding_id: int, transaction_
             holding.cost_basis = current_cost_basis * (1 - proportion_sold)
         else:
             holding.cost_basis = 0
+
+    elif transaction.transaction_type == "ADJUST":
+        shares_after = holding.shares or 0.0
+        shares_before = shares_after - (transaction.shares or 0.0)
+        holding.cost_basis = scaled_cost_basis(current_cost_basis, shares_before, shares_after)
     
     return holding.cost_basis
 
@@ -124,6 +131,8 @@ def update_holding_cost_basis(db: Session, holding_id: int) -> float:
             total_buy_value += t.total_value or 0
         elif t.transaction_type == "SELL":
             total_sell_value += t.total_value or 0
+        elif t.transaction_type == "ADJUST":
+            total_buy_value += t.total_value or 0
     
     cost_basis = max(0, total_buy_value - total_sell_value)
     
