@@ -11,14 +11,21 @@ logger = logging.getLogger(__name__)
 from ..sheets_service import get_sheets_service
 from ..utils import get_sast_now
 from .. import history
+from ..etf_share_adjustment import (
+    ShareAdjustmentError,
+    apply_share_count_adjustment,
+    reverse_share_count_adjustment,
+    scaled_cost_basis,
+)
 
 class ETFTransactionCreate(BaseModel):
     holding_id: int
-    transaction_type: str  # "BUY" or "SELL"
-    shares: float
-    price_per_share: float
+    transaction_type: str  # "BUY", "SELL", or "ADJUST"
+    shares: Optional[float] = None
+    price_per_share: Optional[float] = None
     transaction_date: Optional[str] = None  # ISO format, defaults to now
     total_cost_basis: Optional[float] = None  # Optional override for this transaction's total value
+    new_shares: Optional[float] = None  # Required for ADJUST: broker-reported total share count
 
 class ETFTransactionResponse(BaseModel):
     id: int
@@ -96,13 +103,22 @@ async def create_etf_transaction(
     if not holding:
         raise HTTPException(status_code=404, detail="Holding not found")
 
-    if transaction.transaction_type not in ("BUY", "SELL"):
-        raise HTTPException(status_code=400, detail="Transaction type must be 'BUY' or 'SELL'")
+    if transaction.transaction_type not in ("BUY", "SELL", "ADJUST"):
+        raise HTTPException(status_code=400, detail="Transaction type must be 'BUY', 'SELL', or 'ADJUST'")
 
-    if transaction.shares <= 0:
+    if transaction.transaction_type == "ADJUST":
+        return _create_share_adjustment(
+            db=db,
+            current_user=current_user,
+            portfolio=portfolio,
+            holding=holding,
+            transaction=transaction,
+        )
+
+    if transaction.shares is None or transaction.shares <= 0:
         raise HTTPException(status_code=400, detail="Shares must be positive")
 
-    if transaction.price_per_share <= 0:
+    if transaction.price_per_share is None or transaction.price_per_share <= 0:
         raise HTTPException(status_code=400, detail="Price per share must be positive")
 
     if transaction.total_cost_basis is not None and transaction.total_cost_basis < 0:
@@ -280,8 +296,19 @@ async def delete_etf_transaction(
     if not holding:
         raise HTTPException(status_code=404, detail="Holding not found")
 
+    shares_before_delete = holding.shares or 0
+
     # Reverse the transaction effects
-    if transaction.transaction_type == "BUY":
+    if transaction.transaction_type == "ADJUST":
+        try:
+            reverse_share_count_adjustment(
+                holding,
+                signed_delta=transaction.shares or 0,
+                cost_basis_delta=transaction.total_value or 0,
+            )
+        except ShareAdjustmentError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    elif transaction.transaction_type == "BUY":
         # Reverse BUY: subtract shares
         if holding.shares < transaction.shares:
             raise HTTPException(
@@ -323,6 +350,13 @@ async def delete_etf_transaction(
             models.HoldingValueHistory.recorded_at <= time_window_end
         ).delete(synchronize_session=False)
 
+    sheet_synced = _sync_holding_sheet_after_share_change(
+        user_id=current_user.id,
+        portfolio_id=portfolio.id,
+        holding=holding,
+        shares_before=shares_before_delete,
+    )
+
     # Delete the transaction
     db.delete(transaction)
     db.commit()
@@ -330,4 +364,101 @@ async def delete_etf_transaction(
         "ETF transaction deleted",
         extra={"user_id": current_user.id, "transaction_id": transaction.id, "holding_id": transaction.holding_id},
     )
-    return {"message": "Transaction deleted successfully", "updated_share_count": holding.shares}
+    return {
+        "message": "Transaction deleted successfully",
+        "updated_share_count": holding.shares,
+        "sheet_synced": sheet_synced,
+    }
+
+
+def _parse_transaction_date(raw_date: Optional[str]):
+    trans_date = get_sast_now()
+    if raw_date:
+        try:
+            trans_date = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+        except ValueError:
+            trans_date = get_sast_now()
+    return trans_date
+
+
+def _sync_holding_sheet_after_share_change(user_id: int, portfolio_id: int, holding, shares_before: float) -> bool:
+    sheets_service = get_sheets_service(user_id, portfolio_id)
+    if not sheets_service.is_available():
+        return False
+
+    shares_after = holding.shares or 0
+    if shares_before > 0 and shares_after <= 0:
+        return bool(sheets_service.delete_etf_from_sheet(holding.jse_ticker))
+    if shares_before <= 0 and shares_after > 0:
+        if not sheets_service.check_ticker_exists(holding.jse_ticker):
+            return bool(sheets_service.add_etf_to_sheet(holding.jse_ticker, holding.etf_name))
+    return False
+
+
+def _create_share_adjustment(db, current_user, portfolio, holding, transaction: ETFTransactionCreate):
+    if transaction.new_shares is None:
+        raise HTTPException(status_code=400, detail="new_shares is required for adjustments")
+
+    cost_basis_before = holding.cost_basis or 0.0
+    shares_before = holding.shares or 0.0
+
+    try:
+        result = apply_share_count_adjustment(holding, transaction.new_shares)
+    except ShareAdjustmentError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    new_transaction = models.ETFTransaction(
+        user_id=current_user.id,
+        portfolio_id=portfolio.id,
+        holding_id=holding.id,
+        transaction_type="ADJUST",
+        shares=result["delta"],
+        price_per_share=0,
+        total_value=0,
+        transaction_date=_parse_transaction_date(transaction.transaction_date),
+    )
+    db.add(new_transaction)
+    db.commit()
+    db.refresh(new_transaction)
+
+    logger.info(
+        "ETF share adjustment created",
+        extra={"user_id": current_user.id, "transaction_id": new_transaction.id, "holding_id": holding.id},
+    )
+
+    try:
+        history.record_transaction_snapshot(db, current_user.id, new_transaction.id)
+    except Exception as e:
+        print(f"Warning: Failed to record transaction snapshot: {e}")
+        db.refresh(holding)
+        holding.cost_basis = scaled_cost_basis(cost_basis_before, shares_before, holding.shares or 0)
+        db.commit()
+
+    db.refresh(holding)
+    db.refresh(new_transaction)
+    new_transaction.total_value = (holding.cost_basis or 0.0) - cost_basis_before
+    db.commit()
+    db.refresh(new_transaction)
+
+    sheet_synced = _sync_holding_sheet_after_share_change(
+        user_id=current_user.id,
+        portfolio_id=portfolio.id,
+        holding=holding,
+        shares_before=shares_before,
+    )
+
+    return {
+        "id": new_transaction.id,
+        "holding_id": new_transaction.holding_id,
+        "jse_ticker": holding.jse_ticker,
+        "etf_name": holding.etf_name,
+        "transaction_type": new_transaction.transaction_type,
+        "shares": new_transaction.shares,
+        "price_per_share": new_transaction.price_per_share,
+        "total_value": new_transaction.total_value,
+        "transaction_date": new_transaction.transaction_date.isoformat() + "Z",
+        "updated_share_count": holding.shares,
+        "cost_basis": holding.cost_basis,
+        "holding_fully_sold": (holding.shares or 0) <= 0,
+        "sheet_synced": sheet_synced,
+    }

@@ -1,8 +1,9 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
-import { X, TrendingUp, TrendingDown, AlertCircle } from 'lucide-react'
+import { X, TrendingUp, TrendingDown, AlertCircle, SlidersHorizontal } from 'lucide-react'
 import axios from 'axios'
 import BlurredValue from './BlurredValue'
 import { formatCurrency, formatNumber } from '../utils/numberFormatting'
+import { formatSignedShareDelta, hasShareCountChange, shareCountDelta } from '../utils/shareAdjustment'
 import { ModalPortal, paperEyebrow, paperMoneyTone } from './appUi'
 
 const btnBase =
@@ -63,6 +64,39 @@ export default function BuySellModal({
 
         try {
             const sharesNum = parseFloat(shares)
+
+            if (transactionType === 'ADJUST') {
+                if ((holding.shares || 0) <= 0) {
+                    setError('Cannot adjust a holding with 0 shares. Use Buy to add shares.')
+                    setSubmitting(false)
+                    return
+                }
+                if (isNaN(sharesNum) || sharesNum < 0) {
+                    setError('Please enter a valid new share count')
+                    setSubmitting(false)
+                    return
+                }
+                if (!hasShareCountChange(holding.shares, sharesNum)) {
+                    setError('New share count must be different from the current holding')
+                    setSubmitting(false)
+                    return
+                }
+
+                await axios.post(
+                    '/api/etf/transactions',
+                    {
+                        holding_id: holding.id,
+                        transaction_type: 'ADJUST',
+                        new_shares: sharesNum,
+                        transaction_date: transactionDate,
+                    },
+                    portfolioId ? { params: { portfolio_id: portfolioId } } : undefined
+                )
+
+                onSuccess?.()
+                onClose()
+                return
+            }
 
             if (isNaN(sharesNum) || sharesNum <= 0) {
                 setError('Please enter a valid number of shares')
@@ -147,6 +181,17 @@ export default function BuySellModal({
 
     const titleId = 'buy-sell-modal-title'
     const isBuy = transactionType === 'BUY'
+    const isSell = transactionType === 'SELL'
+    const isAdjust = transactionType === 'ADJUST'
+    const parsedShares = parseFloat(shares)
+    const adjustDelta = isAdjust ? shareCountDelta(holding.shares, parsedShares) : null
+    const showAdjustPreview = isAdjust && shares !== '' && Number.isFinite(parsedShares)
+    const adjustToneClass =
+        adjustDelta > 0
+            ? 'border-[var(--paper-olive)]/30 bg-[var(--paper-olive)]/10'
+            : adjustDelta < 0
+              ? 'border-[var(--paper-brick)]/30 bg-[var(--paper-brick)]/10'
+              : 'border-[var(--paper-line)] bg-[var(--paper-canvas)]'
 
     return (
         <ModalPortal>
@@ -159,14 +204,16 @@ export default function BuySellModal({
             >
                 <div className="flex items-center justify-between border-b border-[var(--paper-line)] px-5 py-4 sm:px-6">
                     <div className="flex items-center gap-3">
-                        {isBuy ? (
+                        {isAdjust ? (
+                            <SlidersHorizontal className="h-6 w-6 text-[var(--paper-ink)]" aria-hidden="true" />
+                        ) : isBuy ? (
                             <TrendingUp className="h-6 w-6 text-[var(--paper-olive)]" aria-hidden="true" />
                         ) : (
                             <TrendingDown className="h-6 w-6 text-[var(--paper-brick)]" aria-hidden="true" />
                         )}
                         <div>
                             <h2 id={titleId} className="text-lg font-semibold text-[var(--paper-ink)]">
-                                {isBuy ? 'Buy' : 'Sell'} {etfOnlyMode ? 'ETF' : 'holding'}
+                                {isAdjust ? 'Adjust' : isBuy ? 'Buy' : 'Sell'} {etfOnlyMode ? 'ETF' : 'holding'}
                             </h2>
                             <p className={paperEyebrow}>{holding.etf_name}</p>
                         </div>
@@ -187,28 +234,31 @@ export default function BuySellModal({
                         role="group"
                         aria-label="Transaction type"
                     >
-                        <button
-                            type="button"
-                            onClick={() => setTransactionType('BUY')}
-                            className={`flex-1 cursor-pointer py-2.5 text-sm font-medium transition-colors focus:ring-2 focus:ring-inset focus:ring-[var(--paper-accent)]/20 ${
-                                isBuy
-                                    ? 'bg-[var(--paper-ink)] text-[var(--paper-card)]'
-                                    : 'bg-[var(--paper-card)] text-[var(--paper-muted)] hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)]'
-                            }`}
-                        >
-                            Buy
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setTransactionType('SELL')}
-                            className={`flex-1 cursor-pointer border-l border-[var(--paper-line)] py-2.5 text-sm font-medium transition-colors focus:ring-2 focus:ring-inset focus:ring-[var(--paper-accent)]/20 ${
-                                !isBuy
-                                    ? 'bg-[var(--paper-ink)] text-[var(--paper-card)]'
-                                    : 'bg-[var(--paper-card)] text-[var(--paper-muted)] hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)]'
-                            }`}
-                        >
-                            Sell
-                        </button>
+                        {[
+                            { id: 'BUY', label: 'Buy' },
+                            { id: 'SELL', label: 'Sell' },
+                            { id: 'ADJUST', label: 'Adjust' },
+                        ].map((option, index) => (
+                            <button
+                                key={option.id}
+                                type="button"
+                                aria-pressed={transactionType === option.id}
+                                onClick={() => {
+                                    setTransactionType(option.id)
+                                    setShares('')
+                                    setError('')
+                                }}
+                                className={`flex-1 cursor-pointer py-2.5 text-sm font-medium transition-colors focus:ring-2 focus:ring-inset focus:ring-[var(--paper-accent)]/20 ${
+                                    index > 0 ? 'border-l border-[var(--paper-line)]' : ''
+                                } ${
+                                    transactionType === option.id
+                                        ? 'bg-[var(--paper-ink)] text-[var(--paper-card)]'
+                                        : 'bg-[var(--paper-card)] text-[var(--paper-muted)] hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)]'
+                                }`}
+                            >
+                                {option.label}
+                            </button>
+                        ))}
                     </div>
 
                     <div className="rounded-md border border-[var(--paper-line)] bg-[var(--paper-canvas)] p-3">
@@ -243,18 +293,19 @@ export default function BuySellModal({
 
                     <div>
                         <label htmlFor="buy-sell-shares" className={fieldLabel}>
-                            Number of Shares
+                            {isAdjust ? 'New Share Count' : 'Number of Shares'}
                         </label>
                         <input
                             id="buy-sell-shares"
                             type="number"
                             step="0.0001"
+                            min={isAdjust ? '0' : undefined}
                             value={shares}
                             onChange={(e) => setShares(e.target.value)}
-                            placeholder="0.0000"
+                            placeholder={isAdjust ? holding.shares.toFixed(4) : '0.0000'}
                             className={fieldInput}
                         />
-                        {!isBuy && holding.shares > 0 && (
+                        {isSell && holding.shares > 0 && (
                             <button
                                 type="button"
                                 onClick={() => setShares(holding.shares.toString())}
@@ -265,7 +316,7 @@ export default function BuySellModal({
                         )}
                     </div>
 
-                    {isBuy ? (
+                    {isAdjust ? null : isBuy ? (
                         <div>
                             <label htmlFor="buy-sell-price" className={fieldLabel}>
                                 Price Per Share{' '}
@@ -322,7 +373,31 @@ export default function BuySellModal({
                         />
                     </div>
 
-                    {shares &&
+                    {showAdjustPreview && (
+                            <div className={`rounded-md border p-4 ${adjustToneClass}`}>
+                                <div className="mb-2 flex justify-between text-sm">
+                                    <span className="text-[var(--paper-muted)]">Share Count Delta</span>
+                                    <BlurredValue>
+                                        <span className={`font-bold tabular-nums ${paperMoneyTone(adjustDelta || 0)}`}>
+                                            {formatSignedShareDelta(adjustDelta, formatNumber)}
+                                        </span>
+                                    </BlurredValue>
+                                </div>
+                                <div className="flex justify-between text-sm">
+                                    <span className="text-[var(--paper-muted)]">New Share Count</span>
+                                    <BlurredValue>
+                                        <span className="font-medium text-[var(--paper-ink)]">
+                                            {`${formatNumber(parsedShares, {
+                                                minimumFractionDigits: 0,
+                                                maximumFractionDigits: 4,
+                                            })} shares`}
+                                        </span>
+                                    </BlurredValue>
+                                </div>
+                            </div>
+                        )}
+
+                    {!isAdjust && shares &&
                         (transactionType === 'SELL'
                             ? holding?.current_price
                             : pricePerShare.trim() || holding?.current_price) && (
@@ -374,11 +449,13 @@ export default function BuySellModal({
                         disabled={
                             submitting ||
                             !shares ||
-                            (transactionType === 'SELL'
-                                ? !holding?.current_price
-                                : !pricePerShare.trim() && !holding?.current_price)
+                            (isAdjust
+                                ? (holding.shares || 0) <= 0 || !hasShareCountChange(holding.shares, parsedShares)
+                                : isSell
+                                  ? !holding?.current_price
+                                  : !pricePerShare.trim() && !holding?.current_price)
                         }
-                        className={isBuy ? btnPrimary : btnBrick}
+                        className={isSell ? btnBrick : btnPrimary}
                     >
                         {submitting ? (
                             <>
@@ -387,12 +464,14 @@ export default function BuySellModal({
                             </>
                         ) : (
                             <>
-                                {isBuy ? (
+                                {isAdjust ? (
+                                    <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+                                ) : isBuy ? (
                                     <TrendingUp className="h-4 w-4" aria-hidden="true" />
                                 ) : (
                                     <TrendingDown className="h-4 w-4" aria-hidden="true" />
                                 )}
-                                Confirm {isBuy ? 'Buy' : 'Sell'}
+                                Confirm {isAdjust ? 'Adjust' : isBuy ? 'Buy' : 'Sell'}
                             </>
                         )}
                     </button>

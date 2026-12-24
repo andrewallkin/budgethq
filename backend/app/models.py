@@ -257,17 +257,17 @@ class ETFHolding(Base):
 
 
 class ETFTransaction(Base):
-    """Audit trail of all buy/sell transactions"""
+    """Audit trail of buy/sell transactions and share-count adjustments"""
     __tablename__ = "etf_transactions"
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"))
     portfolio_id = Column(Integer, ForeignKey("investment_portfolios.id"), index=True)
     holding_id = Column(Integer, ForeignKey("etf_holdings.id"))
-    transaction_type = Column(String)    # "BUY" or "SELL"
-    shares = Column(Float)
+    transaction_type = Column(String)    # "BUY", "SELL", or "ADJUST"
+    shares = Column(Float)               # BUY/SELL: units traded. ADJUST: signed share delta
     price_per_share = Column(Float)
-    total_value = Column(Float)
+    total_value = Column(Float)          # BUY/SELL: cash amount. ADJUST: signed cost-basis change
     transaction_date = Column(DateTime)
     created_at = Column(DateTime, default=get_sast_now)
 
