@@ -8,12 +8,13 @@ remove the user's manual accounts.
 """
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from .. import auth, database, models
+from ..utils import get_sast_now
 
 router = APIRouter(prefix="/external/manual-accounts", tags=["external"])
 
@@ -41,6 +42,8 @@ def _serialize(account: models.ManualBankAccount) -> dict:
         "name": account.name,
         "balance": account.balance or 0,
         "is_emergency_savings": account.is_emergency_savings or False,
+        "is_archived": bool(getattr(account, "is_archived", False)),
+        "archived_at": account.archived_at.isoformat() + "Z" if getattr(account, "archived_at", None) else None,
         "created_at": account.created_at.isoformat() + "Z" if account.created_at else None,
         "updated_at": account.updated_at.isoformat() + "Z" if account.updated_at else None,
     }
@@ -58,15 +61,15 @@ class ExternalManualAccountUpdate(BaseModel):
 
 @router.get("")
 async def list_external_manual_accounts(
+    include_archived: bool = Query(False),
     current_user: models.User = Depends(auth.get_user_from_external_api_key),
     db: Session = Depends(database.get_db),
 ):
     """List all manual bank accounts for the key's owner."""
-    accounts = (
-        db.query(models.ManualBankAccount)
-        .filter(models.ManualBankAccount.user_id == current_user.id)
-        .all()
-    )
+    filters = [models.ManualBankAccount.user_id == current_user.id]
+    if not include_archived:
+        filters.append(models.ManualBankAccount.is_archived.isnot(True))
+    accounts = db.query(models.ManualBankAccount).filter(*filters).all()
     return {"count": len(accounts), "accounts": [_serialize(a) for a in accounts]}
 
 
@@ -130,6 +133,58 @@ async def update_external_manual_account(
 
     account.balance = data.balance
 
+    db.commit()
+    db.refresh(account)
+    return _serialize(account)
+
+
+@router.post("/{account_id}/archive")
+async def archive_external_manual_account(
+    account_id: int,
+    force: bool = Query(False),
+    zero_balance: bool = Query(False),
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    account = (
+        db.query(models.ManualBankAccount)
+        .filter(
+            models.ManualBankAccount.id == account_id,
+            models.ManualBankAccount.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if abs(account.balance or 0) > 0.009 and not (force or zero_balance):
+        raise HTTPException(status_code=400, detail="Archive requires a zero balance unless force=true")
+    if zero_balance:
+        account.balance = 0
+    account.is_archived = True
+    account.archived_at = get_sast_now()
+    db.commit()
+    db.refresh(account)
+    return _serialize(account)
+
+
+@router.post("/{account_id}/unarchive")
+async def unarchive_external_manual_account(
+    account_id: int,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    account = (
+        db.query(models.ManualBankAccount)
+        .filter(
+            models.ManualBankAccount.id == account_id,
+            models.ManualBankAccount.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not account:
+        raise HTTPException(status_code=404, detail="Account not found")
+    account.is_archived = False
+    account.archived_at = None
     db.commit()
     db.refresh(account)
     return _serialize(account)

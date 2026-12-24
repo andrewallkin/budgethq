@@ -34,6 +34,7 @@ class User(Base):
     telegram_bot_token = Column(String, nullable=True)
     telegram_allowed_user_id = Column(BigInteger, nullable=True)
     telegram_webhook_secret = Column(String(64), unique=True, index=True, nullable=True)
+    pending_hold_expiry_days = Column(Integer, nullable=False, server_default="14", default=14)
 
     # Emergency fund designation
     emergency_fund_account_id = Column(Integer, ForeignKey("investec_accounts.id"), nullable=True)
@@ -135,6 +136,8 @@ class Budget(Base):
     budget_period_start_day = Column(Integer, nullable=True, default=1)  # legacy copy; the user column is authoritative
     period_end_year = Column(Integer, nullable=False)
     period_end_month = Column(Integer, nullable=False)
+    period_start_date = Column(Date, nullable=True)
+    period_end_date = Column(Date, nullable=True)
 
     owner = relationship("User", back_populates="budgets")
     categories = relationship("BudgetCategory", back_populates="budget")
@@ -200,6 +203,8 @@ class BudgetCategory(Base):
     amount = Column(Float)
     transaction_category = Column(String, nullable=True, default='uncategorized')  # Links to BankTransaction.category
     excluded = Column(Boolean, default=False)  # If true, entry is visible but not counted in Budget Analysis
+    allocation_tier = Column(String(20), nullable=False, server_default="disposable", default="disposable")
+    due_day = Column(Integer, nullable=True)
 
     budget = relationship("Budget", back_populates="categories")
 
@@ -598,6 +603,9 @@ class BankTransaction(Base):
 
     # From Investec API
     investec_uuid = Column(String, unique=True, index=True)  # Unique transaction ID
+    investec_native_uuid = Column(String, nullable=True, index=True)
+    investec_posted_order = Column(Integer, nullable=True)
+    occurrence_index = Column(Integer, nullable=False, server_default="1", default=1)
     transaction_type = Column(String)  # CREDIT or DEBIT
     transaction_category = Column(String, nullable=True)  # CardPurchases, Deposits, FeesAndInterest
     status = Column(String)  # POSTED or PENDING
@@ -622,6 +630,14 @@ class BankTransaction(Base):
     # only inserts newly-seen investec_uuid rows) and excluded from budgets,
     # comparisons, and listings unless explicitly requested.
     hidden = Column(Boolean, nullable=False, server_default="false", default=False)
+    funded_by_manual_account_id = Column(
+        Integer, ForeignKey("manual_bank_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    funded_amount = Column(Float, nullable=True)
+    note = Column(String(255), nullable=True)
+    applied_rule_id = Column(Integer, ForeignKey("categorization_rules.id", ondelete="SET NULL"), nullable=True)
+    category_source = Column(String(10), nullable=True)
+    budget_period_override = Column(String(7), nullable=True, index=True)
 
     # Metadata
     synced_at = Column(DateTime, default=get_sast_now)
@@ -660,6 +676,7 @@ class TransactionLink(Base):
     debit_transaction_id = Column(Integer, ForeignKey("bank_transactions.id"), index=True)
     credit_transaction_id = Column(Integer, ForeignKey("bank_transactions.id"), index=True)
     amount = Column(Float, nullable=False)
+    link_type = Column(String(20), nullable=False, server_default="offset", default="offset")
     created_at = Column(DateTime, default=get_sast_now)
 
     owner = relationship("User")
@@ -685,6 +702,8 @@ class ManualBankAccount(Base):
     name = Column(String)
     balance = Column(Float, default=0)
     is_emergency_savings = Column(Boolean, default=False)
+    is_archived = Column(Boolean, nullable=False, server_default="false", default=False)
+    archived_at = Column(DateTime, nullable=True)
 
     created_at = Column(DateTime, default=get_sast_now)
     updated_at = Column(DateTime, default=get_sast_now, onupdate=get_sast_now)
@@ -709,6 +728,9 @@ class CategorizationRule(Base):
     created_from_correction = Column(Boolean, default=False)  # Auto-generated from user correction
     usage_count = Column(Integer, default=0)  # How many times this rule has matched
     transaction_type = Column(String, nullable=True)  # None = any type; or "CREDIT"/"DEBIT"
+    account_id = Column(Integer, nullable=True)
+    amount_min = Column(Float, nullable=True)
+    amount_max = Column(Float, nullable=True)
     created_at = Column(DateTime, default=get_sast_now)
 
     # Relationships
@@ -931,3 +953,37 @@ class McpOAuthGrant(Base):
     partner_hash = Column(String(64), nullable=True)
     payload = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=False)
     expires_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class PendingTransactionAnnotation(Base):
+    __tablename__ = "pending_transaction_annotations"
+    __table_args__ = (
+        UniqueConstraint("user_id", "pending_key", name="uq_pending_annotations_user_key"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    account_id = Column(Integer, ForeignKey("investec_accounts.id", ondelete="CASCADE"), nullable=False)
+    pending_key = Column(String, nullable=False, index=True)
+    category = Column(String, nullable=True)
+    funded_by_manual_account_id = Column(Integer, ForeignKey("manual_bank_accounts.id", ondelete="SET NULL"), nullable=True)
+    funded_amount = Column(Float, nullable=True)
+    note = Column(String(255), nullable=True)
+    matched_transaction_id = Column(Integer, ForeignKey("bank_transactions.id", ondelete="SET NULL"), nullable=True)
+    status = Column(String(20), nullable=False, server_default="pending", default="pending")
+    first_seen_at = Column(DateTime, nullable=True)
+    last_seen_at = Column(DateTime, nullable=True)
+    dismissed_at = Column(DateTime, nullable=True)
+
+
+class TransactionSplit(Base):
+    __tablename__ = "transaction_splits"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    transaction_id = Column(Integer, ForeignKey("bank_transactions.id", ondelete="CASCADE"), nullable=False, index=True)
+    amount = Column(Float, nullable=False)
+    category = Column(String, nullable=False)
+    funded_by_manual_account_id = Column(Integer, ForeignKey("manual_bank_accounts.id", ondelete="SET NULL"), nullable=True)
+    note = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=get_sast_now)

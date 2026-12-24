@@ -194,6 +194,7 @@ class TestBuildTransactionsPdf:
                 linked_offset_total=0.0,
                 linked_refund_reimbursement_offset_total=0.0,
                 linked_savings_funding_total=0.0,
+                linked_pass_through_total=0.0,
                 reimbursements_total=0.0,
             ),
         )
@@ -216,6 +217,7 @@ class TestBuildTransactionsPdf:
                 linked_offset_total=10000.0,
                 linked_refund_reimbursement_offset_total=10000.0,
                 linked_savings_funding_total=0.0,
+                linked_pass_through_total=0.0,
                 reimbursements_total=10000.0,
             ),
         )

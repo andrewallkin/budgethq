@@ -18,6 +18,8 @@ from ..budget_plans import load_resolved_plan, start_day_for_user
 from ..external_transactions import (
     get_transaction,
     list_transactions,
+    payload_for_transaction,
+    resolve_include_transfers,
     transaction_payload,
 )
 from ..payslip_budget import monthly_budget_income_for_user
@@ -36,7 +38,7 @@ from ..transaction_links import (
     delete_transaction_link,
     get_links_for_transaction,
 )
-from ..transaction_mutations import set_transaction_category, set_transaction_hidden
+from ..transaction_mutations import set_transaction_category, set_transaction_funding, set_transaction_hidden
 from ..transaction_query import build_transactions_query
 
 router = APIRouter(prefix="/external", tags=["external"])
@@ -102,6 +104,7 @@ async def get_external_budget_summary(
             "amount": c.amount or 0.0,
             "transaction_category": c.transaction_category or "uncategorized",
             "excluded": bool(c.excluded),
+            "allocation_tier": getattr(c, "allocation_tier", None) or "disposable",
         }
 
     items = [_item(c) for c in plan.lines]
@@ -162,13 +165,25 @@ async def get_external_budget_comparison(
             raise HTTPException(status_code=400, detail="period must be YYYY-MM") from None
         if not (2000 <= year <= 2100 and 1 <= month <= 12):
             raise HTTPException(status_code=400, detail="period must be YYYY-MM")
-        from_date, to_date = get_period_dates_for_end_month(year, month, start_day)
+        from ..budget_period import resolve_period_dates
+
+        from_date, to_date = resolve_period_dates(db, current_user, year, month)
     else:
-        from_date, to_date = get_current_period(date.today(), start_day)
+        from ..budget_period import get_current_period_for_user
+
+        from_date, to_date, year, month = get_current_period_for_user(db, current_user, date.today())
 
     transactions = build_transactions_query(
         db, current_user.id, from_date=from_date.isoformat(), to_date=to_date.isoformat()
     ).all()
+    from ..budget_period import apply_period_overrides, load_transactions_overridden_into_period, period_key_for
+
+    period_key = period_key_for(year, month)
+    transactions = apply_period_overrides(
+        transactions,
+        period_key,
+        load_transactions_overridden_into_period(db, current_user.id, period_key),
+    )
     summary = build_budget_comparison(
         db,
         current_user.id,
@@ -194,6 +209,8 @@ async def get_external_budget_comparison(
         "linked_offset_total": 0.0,
         "linked_refund_reimbursement_offset_total": 0.0,
         "linked_savings_funding_total": 0.0,
+        "linked_pass_through_total": 0.0,
+        "goal_save_funded_total": 0.0,
     }
     totals = zeros if summary is None else {
         "budgeted": summary.total_budgeted,
@@ -206,6 +223,12 @@ async def get_external_budget_comparison(
         "linked_offset_total": summary.linked_offset_total,
         "linked_refund_reimbursement_offset_total": summary.linked_refund_reimbursement_offset_total,
         "linked_savings_funding_total": summary.linked_savings_funding_total,
+        "linked_pass_through_total": summary.linked_pass_through_total,
+        "goal_save_funded_total": summary.goal_save_funded_total,
+    }
+    empty_tiers = {
+        "fixed": {"budgeted": 0.0, "spent": 0.0, "remaining": 0.0, "rows": []},
+        "disposable": {"budgeted": 0.0, "spent": 0.0, "remaining": 0.0, "rows": []},
     }
     return {
         "period": {
@@ -217,6 +240,7 @@ async def get_external_budget_comparison(
         "rows": rows,
         "totals": totals,
         "refunds": refunds,
+        "tiers": empty_tiers if summary is None else summary.tiers,
     }
 
 
@@ -263,8 +287,10 @@ async def get_external_transactions(
     search: Optional[str] = None,
     account_id: Optional[int] = None,
     account_ids: Optional[list[int]] = Query(None),
-    include_transfers: bool = False,
+    include_transfers: Optional[bool] = None,
     include_hidden: bool = False,
+    hidden_only: bool = False,
+    include_pending: bool = False,
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     current_user: models.User = Depends(auth.get_user_from_external_api_key),
@@ -278,11 +304,20 @@ async def get_external_transactions(
         effective_account_ids = [account_id]
     else:
         effective_account_ids = None
+    resolved_include_transfers = resolve_include_transfers(
+        db,
+        current_user.id,
+        include_transfers,
+        category=category,
+        search=search,
+        account_ids=effective_account_ids,
+    )
     return list_transactions(
         db, current_user.id, from_date=from_date, to_date=to_date, category=category,
         transaction_type=transaction_type, status=status, search=search,
-        account_ids=effective_account_ids, include_transfers=include_transfers,
-        include_hidden=include_hidden, limit=limit, offset=offset,
+        account_ids=effective_account_ids, include_transfers=resolved_include_transfers,
+        include_hidden=include_hidden, hidden_only=hidden_only,
+        include_pending=include_pending, limit=limit, offset=offset,
     )
 
 
@@ -315,7 +350,7 @@ async def _serialized_after_mutation(db, user_id, transaction_id) -> dict:
         .first()
     )
     links = get_links_for_transaction(db, user_id, transaction_id)
-    return transaction_payload(txn, links)
+    return payload_for_transaction(db, user_id, txn, links)
 
 
 @router.patch("/transactions/categories")
@@ -383,6 +418,24 @@ async def patch_external_transaction_hidden(
     return await _serialized_after_mutation(db, current_user.id, transaction_id)
 
 
+@router.patch("/transactions/{transaction_id}/funding")
+async def patch_external_transaction_funding(
+    transaction_id: int,
+    body: dict,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    payload = body or {}
+    set_transaction_funding(
+        db,
+        current_user.id,
+        transaction_id,
+        payload.get("manual_account_id"),
+        payload.get("funded_amount"),
+    )
+    return await _serialized_after_mutation(db, current_user.id, transaction_id)
+
+
 # NOTE: POST /transactions/apply-rules sits alongside the literal-path write
 # routes above; there is no POST /transactions/{transaction_id} route, so the
 # literal path cannot be shadowed (GET/PATCH {id} routes use different methods).
@@ -412,6 +465,7 @@ class ExternalLinkCreate(BaseModel):
     debit_transaction_id: Optional[int] = None
     credit_transaction_id: Optional[int] = None
     amount: Optional[float] = None
+    link_type: Optional[str] = None
 
 
 @router.post("/transaction-links")
@@ -428,12 +482,14 @@ async def post_external_transaction_link(
         debit_transaction_id=body.debit_transaction_id,
         credit_transaction_id=body.credit_transaction_id,
         amount=body.amount,
+        link_type=body.link_type,
     )
     return {
         "link_id": link.id,
         "debit_transaction_id": link.debit_transaction_id,
         "credit_transaction_id": link.credit_transaction_id,
         "amount": link.amount,
+        "link_type": link.link_type,
     }
 
 
@@ -445,3 +501,230 @@ async def delete_external_transaction_link(
 ):
     delete_transaction_link(db, current_user.id, link_id)
     return None
+
+
+@router.get("/pending-transactions")
+async def get_external_pending_transactions(
+    include_dismissed: bool = False,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key),
+    db: Session = Depends(database.get_db),
+):
+    from ..pending_transactions import list_pending_annotations
+
+    rows = list_pending_annotations(db, current_user.id, include_dismissed=include_dismissed)
+    return {"pending": rows, "count": len(rows)}
+
+
+@router.patch("/pending-transactions/{pending_key}")
+async def patch_external_pending_transaction(
+    pending_key: str,
+    body: dict,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    from ..pending_transactions import update_pending_annotation
+
+    return update_pending_annotation(db, current_user.id, pending_key, body or {})
+
+
+@router.post("/pending-transactions/{pending_key}/dismiss")
+async def dismiss_external_pending_transaction(
+    pending_key: str,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    from ..pending_transactions import dismiss_pending
+
+    return dismiss_pending(db, current_user.id, pending_key)
+
+
+@router.post("/pending-transactions/{pending_key}/restore")
+async def restore_external_pending_transaction(
+    pending_key: str,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    from ..pending_transactions import restore_pending
+
+    return restore_pending(db, current_user.id, pending_key)
+
+
+@router.put("/transactions/{transaction_id}/splits")
+async def put_external_transaction_splits(
+    transaction_id: int,
+    body: dict,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    from ..transaction_splits import replace_splits
+
+    splits = (body or {}).get("splits") or []
+    return {"splits": replace_splits(db, current_user.id, transaction_id, splits)}
+
+
+@router.patch("/transactions/{transaction_id}/period")
+async def patch_external_transaction_period(
+    transaction_id: int,
+    body: dict,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    txn = (
+        db.query(models.BankTransaction)
+        .filter(
+            models.BankTransaction.id == transaction_id,
+            models.BankTransaction.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    override = (body or {}).get("budget_period_override")
+    if override in ("", None):
+        txn.budget_period_override = None
+    else:
+        if len(str(override)) != 7 or str(override)[4] != "-":
+            raise HTTPException(status_code=400, detail="budget_period_override must be YYYY-MM")
+        txn.budget_period_override = str(override)
+    db.commit()
+    return await _serialized_after_mutation(db, current_user.id, transaction_id)
+
+
+@router.get("/budget/safe-to-spend")
+async def get_external_safe_to_spend(
+    current_user: models.User = Depends(auth.get_user_from_external_api_key),
+    db: Session = Depends(database.get_db),
+):
+    from ..budget_period import get_current_period_for_user
+    from ..pending_transactions import list_pending_annotations
+    from ..transaction_budget_summary import build_safe_to_spend
+
+    from_date, to_date, year, month = get_current_period_for_user(db, current_user, date.today())
+    from ..budget_period import apply_period_overrides, load_transactions_overridden_into_period, period_key_for
+
+    transactions = build_transactions_query(
+        db, current_user.id, from_date=from_date.isoformat(), to_date=to_date.isoformat()
+    ).all()
+    period_key = period_key_for(year, month)
+    transactions = apply_period_overrides(
+        transactions,
+        period_key,
+        load_transactions_overridden_into_period(db, current_user.id, period_key),
+    )
+    pending_rows = []
+    for item in list_pending_annotations(db, current_user.id, include_dismissed=False):
+        if item.get("transaction_id"):
+            txn = db.query(models.BankTransaction).filter(models.BankTransaction.id == item["transaction_id"]).first()
+            if txn:
+                pending_rows.append(txn)
+    payload = build_safe_to_spend(db, current_user.id, transactions, pending_rows, year, month)
+    payload["days_left_in_period"] = max(0, (to_date - date.today()).days)
+    payload["period"] = {"from_date": from_date.isoformat(), "to_date": to_date.isoformat(), "year": year, "month": month}
+    return payload
+
+
+@router.get("/rules")
+async def list_external_rules(
+    current_user: models.User = Depends(auth.get_user_from_external_api_key),
+    db: Session = Depends(database.get_db),
+):
+    rules = (
+        db.query(models.CategorizationRule)
+        .filter(models.CategorizationRule.user_id == current_user.id)
+        .order_by(models.CategorizationRule.priority.desc())
+        .all()
+    )
+    return {
+        "rules": [
+            {
+                "id": rule.id,
+                "pattern": rule.pattern,
+                "category": rule.category,
+                "priority": rule.priority,
+                "is_active": rule.is_active,
+                "transaction_type": rule.transaction_type,
+            }
+            for rule in rules
+        ]
+    }
+
+
+@router.post("/rules")
+async def create_external_rule(
+    body: dict,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    from ..rule_matching import validate_rule_pattern
+    from ..transaction_categories import is_valid_category
+
+    pattern = (body or {}).get("pattern")
+    category = (body or {}).get("category")
+    validate_rule_pattern(pattern)
+    if not is_valid_category(category):
+        raise HTTPException(status_code=400, detail="Invalid category")
+    rule = models.CategorizationRule(
+        user_id=current_user.id,
+        pattern=pattern,
+        category=category,
+        priority=int((body or {}).get("priority") or 0),
+        transaction_type=(body or {}).get("transaction_type"),
+        created_from_correction=bool((body or {}).get("created_from_correction")),
+    )
+    db.add(rule)
+    db.commit()
+    db.refresh(rule)
+    return {"id": rule.id, "pattern": rule.pattern, "category": rule.category}
+
+
+@router.patch("/rules/{rule_id}")
+async def patch_external_rule(
+    rule_id: int,
+    body: dict,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    from ..rule_matching import validate_rule_pattern
+    from ..transaction_categories import is_valid_category
+
+    rule = (
+        db.query(models.CategorizationRule)
+        .filter(models.CategorizationRule.id == rule_id, models.CategorizationRule.user_id == current_user.id)
+        .first()
+    )
+    if not rule:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    payload = body or {}
+    if "pattern" in payload:
+        validate_rule_pattern(payload.get("pattern"))
+        rule.pattern = payload.get("pattern")
+    if "category" in payload:
+        if not is_valid_category(payload.get("category")):
+            raise HTTPException(status_code=400, detail="Invalid category")
+        rule.category = payload.get("category")
+    if "priority" in payload:
+        rule.priority = int(payload.get("priority") or 0)
+    if "is_active" in payload:
+        rule.is_active = bool(payload.get("is_active"))
+    if "transaction_type" in payload:
+        rule.transaction_type = payload.get("transaction_type")
+    db.commit()
+    return {"id": rule.id, "pattern": rule.pattern, "category": rule.category, "is_active": rule.is_active}
+
+
+@router.delete("/rules/{rule_id}")
+async def delete_external_rule(
+    rule_id: int,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    rule = (
+        db.query(models.CategorizationRule)
+        .filter(models.CategorizationRule.id == rule_id, models.CategorizationRule.user_id == current_user.id)
+        .first()
+    )
+    if not rule:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    db.delete(rule)
+    db.commit()
+    return {"deleted": True, "id": rule_id}

@@ -131,6 +131,11 @@ class TestBudgetComparison:
             linked_offset_total = 320.0
             linked_refund_reimbursement_offset_total = 320.0
             linked_savings_funding_total = 0.0
+            linked_pass_through_total = 0.0
+            tiers = {
+                "fixed": {"budgeted": 0.0, "spent": 0.0, "remaining": 0.0, "rows": []},
+                "disposable": {"budgeted": 7000.0, "spent": 7450.50, "remaining": -450.50, "rows": []},
+            }
 
         db = MagicMock()
         db.query.side_effect = [budget_query]

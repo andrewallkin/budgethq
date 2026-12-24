@@ -79,6 +79,19 @@ Each GET forwards its query string to the matching Investec Private Bank call an
 
 ---
 
+## Stored sync
+
+These endpoints ingest Investec data into BudgetHQ. They are separate from the live Investec proxy reads above.
+
+| Method | Path | Key | Purpose |
+|--------|------|-----|---------|
+| `POST` | `/sync` | full-access | Sync accounts (optional) and posted/pending transactions. Optional body: `{ "account_ids": [1], "include_balances": true }` |
+| `GET` | `/sync/status` | read-only | Per-account `last_synced` and `balance_updated_at` |
+
+`POST /sync` enforces a 60-second per-user cooldown and a single-flight lock. A second call inside that window returns `429` with `Retry-After` and does not call Investec.
+
+---
+
 ## Movements
 
 Transfers and payments require the full-access key, stored Investec credentials, and a connected Telegram bot (**Settings**). Each request queues exactly one movement. The row expires 15 minutes after it is created.

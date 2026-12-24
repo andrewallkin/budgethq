@@ -1,4 +1,4 @@
-import { OFFSET_CATEGORIES } from './transactionCategories'
+import { EARNINGS_CATEGORIES, OFFSET_CATEGORIES } from './transactionCategories'
 
 const MONTH_NAMES =
     'JANUARY|FEBRUARY|MARCH|APRIL|MAY|JUNE|JULY|AUGUST|SEPTEMBER|OCTOBER|NOVEMBER|DECEMBER'
@@ -16,13 +16,11 @@ export function isRoutineNonLinkableTransferDescription(description) {
 }
 
 export function isEligibleSavingsFundingTransfer(txn, primaryAccountId) {
-    if (!txn || txn.transaction_type !== 'CREDIT' || txn.category !== 'transfers') {
-        return false
-    }
-    if (primaryAccountId == null || Number(txn.account_id) !== Number(primaryAccountId)) {
-        return false
-    }
-    return !isRoutineNonLinkableTransferDescription(txn.description)
+    return false
+}
+
+export function creditMayPassThrough(txn) {
+    return Boolean(txn && txn.transaction_type === 'CREDIT' && EARNINGS_CATEGORIES.includes(txn.category))
 }
 
 export function creditMayLinkToDebit(txn, primaryAccountId) {

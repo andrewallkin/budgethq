@@ -10,6 +10,8 @@ from . import models
 from . import rule_matching
 from .database import SessionLocal
 from .investec_service import InvestecService
+from .investec_transaction_identity import assign_occurrences, legacy_transaction_uuid
+from .pending_transactions import apply_pending_annotations_to_posted, upsert_pending_rows
 from .transaction_categorizer import TransactionCategorizer
 from .utils import decrypt_api_key, get_sast_now
 from .logging_utils import redact_description
@@ -131,6 +133,74 @@ def _sync_user_accounts(db: Session, user: models.User):
     )
 
 
+_SYNC_LOCKS = {}
+_SYNC_LAST_RUN = {}
+
+
+def sync_user_transactions_now(db: Session, user_id: int, account_ids=None, include_balances: bool = True) -> dict:
+    """On-demand sync for one user, with a 60s cooldown and single-flight lock."""
+    from fastapi import HTTPException
+    import time
+
+    now = time.time()
+    last = _SYNC_LAST_RUN.get(user_id)
+    if last and now - last < 60:
+        retry_after = int(60 - (now - last)) + 1
+        raise HTTPException(
+            status_code=429,
+            detail="Sync cooldown active",
+            headers={"Retry-After": str(retry_after)},
+        )
+    if _SYNC_LOCKS.get(user_id):
+        raise HTTPException(status_code=429, detail="A sync is already running", headers={"Retry-After": "5"})
+
+    _SYNC_LOCKS[user_id] = True
+    try:
+        user = db.query(models.User).filter(models.User.id == user_id).first()
+        if include_balances and user:
+            _sync_user_accounts(db, user)
+
+        query = db.query(models.InvestecAccount).filter(
+            models.InvestecAccount.user_id == user_id,
+            models.InvestecAccount.is_active == True,
+        )
+        if account_ids:
+            query = query.filter(models.InvestecAccount.id.in_(account_ids))
+        accounts = query.all()
+        results = []
+        for account in accounts:
+            stats = _sync_account_transactions(db, account) or {}
+            results.append(
+                {
+                    "account_id": account.id,
+                    "new_transactions": stats.get("new_transactions", 0),
+                    "categorized": stats.get("categorized", 0),
+                    "last_synced": account.last_synced.isoformat() if account.last_synced else None,
+                    "balance_updated_at": account.balance_updated_at.isoformat() if account.balance_updated_at else None,
+                }
+            )
+        _SYNC_LAST_RUN[user_id] = time.time()
+        return {"accounts": results}
+    finally:
+        _SYNC_LOCKS[user_id] = False
+
+
+def sync_status_for_user(db: Session, user_id: int) -> dict:
+    accounts = db.query(models.InvestecAccount).filter(
+        models.InvestecAccount.user_id == user_id
+    ).all()
+    return {
+        "accounts": [
+            {
+                "account_id": account.id,
+                "last_synced": account.last_synced.isoformat() if account.last_synced else None,
+                "balance_updated_at": account.balance_updated_at.isoformat() if account.balance_updated_at else None,
+            }
+            for account in accounts
+        ]
+    }
+
+
 def sync_investec_transactions(db: Session = None, user_id: int = None):
     """
     Sync transactions for all connected accounts.
@@ -210,89 +280,31 @@ def _sync_account_transactions(db: Session, account: models.InvestecAccount):
 
     to_date = datetime.utcnow().strftime("%Y-%m-%d")
 
-    # Fetch transactions from API (exclude PENDING to avoid duplicates when they post)
+    # Fetch posted transactions separately from pending so a posted copy is never
+    # treated as a duplicate of its pending row.
     api_transactions = investec.get_transactions(
         account.investec_account_id,
         from_date=from_date,
         to_date=to_date,
         include_pending=False
     )
+    pending_transactions = investec.get_transactions(
+        account.investec_account_id,
+        from_date=from_date,
+        to_date=to_date,
+        include_pending=True
+    )
 
-    new_count = 0
-    categorized_count = 0
-    seen_uuids = set()  # Track UUIDs in this batch
+    rules = db.query(models.CategorizationRule).filter(
+        models.CategorizationRule.user_id == user.id,
+        models.CategorizationRule.is_active == True
+    ).order_by(models.CategorizationRule.priority.desc()).all()
+    valid_rules = [rule for rule in rules if is_valid_category(rule.category)]
 
-    for api_txn in api_transactions:
-        # Generate UUID from transaction data (Investec doesn't provide one directly)
-        # Use accountId + transactionDate + amount + description as unique identifier
-        txn_uuid = _generate_transaction_uuid(api_txn)
-
-        # Skip if we've already processed this UUID in this batch
-        if txn_uuid in seen_uuids:
-            continue
-
-        # Mark this UUID as seen before any DB operations to prevent in-batch duplication
-        seen_uuids.add(txn_uuid)
-
-        # Check if transaction already exists in database
-        existing = db.query(models.BankTransaction).filter(
-            models.BankTransaction.investec_uuid == txn_uuid
-        ).first()
-
-        if existing:
-            continue
-
-        # Create new transaction
-        new_txn = models.BankTransaction(
-            user_id=user.id,
-            account_id=account.id,
-            investec_uuid=txn_uuid,
-            transaction_type=api_txn.get("type"),
-            transaction_category=api_txn.get("transactionType"),
-            status=api_txn.get("status"),
-            description=api_txn.get("description", ""),
-            amount=api_txn.get("amount", 0.0),
-            transaction_date=_parse_date(api_txn.get("transactionDate")),
-            posting_date=_parse_date(api_txn.get("postingDate")),
-            value_date=_parse_date(api_txn.get("valueDate")),
-            card_number=api_txn.get("cardNumber"),
-            running_balance=api_txn.get("runningBalance"),
-            synced_at=get_sast_now()
-        )
-
-        # Use a savepoint so an IntegrityError on this insert doesn't roll back
-        # previously inserted transactions in this batch (handles concurrent syncs)
-        sp = db.begin_nested()
-        try:
-            db.add(new_txn)
-            db.flush()  # Triggers unique constraint immediately
-            sp.commit()
-        except IntegrityError:
-            sp.rollback()
-            logger.debug(f"Skipping duplicate transaction {txn_uuid} (concurrent insert)")
-            continue
-
-        new_count += 1
-
-        # Apply rule-based categorization only (no AI during sync)
-        # Load user's categorization rules
-        rules = db.query(models.CategorizationRule).filter(
-            models.CategorizationRule.user_id == user.id,
-            models.CategorizationRule.is_active == True
-        ).order_by(models.CategorizationRule.priority.desc()).all()
-
-        # Try to match against rules
-        valid_rules = [rule for rule in rules if is_valid_category(rule.category)]
-        rule = rule_matching.get_matching_rule(
-            new_txn.description, new_txn.transaction_type, valid_rules
-        )
-        if rule is not None:
-            new_txn.category = rule.category
-            new_txn.ai_category_confidence = 1.0
-            rule.usage_count += 1
-            categorized_count += 1
-
-        # If no rule matched, leave as uncategorized (category = None)
+    new_count, categorized_count = _ingest_posted_transactions(
+        db, user, account, api_transactions, valid_rules
+    )
+    upsert_pending_rows(db, user, account, pending_transactions)
 
     # Update account last synced timestamp
     account.last_synced = get_sast_now()
@@ -306,6 +318,12 @@ def _sync_account_transactions(db: Session, account: models.InvestecAccount):
             "account_id": account.id,
         },
     )
+    return {
+        "account_id": account.id,
+        "new_transactions": new_count,
+        "categorized": categorized_count,
+        "last_synced": account.last_synced.isoformat() if account.last_synced else None,
+    }
 
 
 def sync_historical_transactions_for_user(
@@ -360,68 +378,19 @@ def sync_historical_transactions_for_user(
             ).order_by(models.CategorizationRule.priority.desc()).all()
             valid_rules = [rule for rule in rules if is_valid_category(rule.category)]
 
-            # Track UUIDs we've seen in this batch to avoid duplicates from API
-            seen_uuids = set()
+            pending_transactions = service.get_transactions(
+                account.investec_account_id,
+                from_date=from_date.strftime("%Y-%m-%d"),
+                to_date=to_date.strftime("%Y-%m-%d"),
+                include_pending=True
+            )
 
-            # Process each transaction
-            for api_txn in api_transactions:
-                # Generate UUID from transaction data
-                txn_uuid = _generate_transaction_uuid(api_txn)
-
-                # Skip if we've already processed this UUID in this batch
-                if txn_uuid in seen_uuids:
-                    continue
-
-                # Mark this UUID as seen before any DB operations
-                seen_uuids.add(txn_uuid)
-
-                # Check if transaction already exists in database
-                existing = db.query(models.BankTransaction).filter(
-                    models.BankTransaction.investec_uuid == txn_uuid
-                ).first()
-
-                if existing:
-                    continue
-
-                # Create new transaction
-                new_txn = models.BankTransaction(
-                    user_id=user.id,
-                    account_id=account.id,
-                    investec_uuid=txn_uuid,
-                    transaction_type=api_txn.get("type"),
-                    transaction_category=api_txn.get("transactionType"),
-                    status=api_txn.get("status"),
-                    description=api_txn.get("description", ""),
-                    amount=api_txn.get("amount", 0.0),
-                    transaction_date=_parse_date(api_txn.get("transactionDate")),
-                    posting_date=_parse_date(api_txn.get("postingDate")),
-                    value_date=_parse_date(api_txn.get("valueDate")),
-                    card_number=api_txn.get("cardNumber"),
-                    running_balance=api_txn.get("runningBalance"),
-                    synced_at=get_sast_now()
-                )
-
-                sp = db.begin_nested()
-                try:
-                    db.add(new_txn)
-                    db.flush()
-                    sp.commit()
-                except IntegrityError:
-                    sp.rollback()
-                    logger.debug(f"Skipping duplicate transaction {txn_uuid} (concurrent insert)")
-                    continue
-
-                total_new += 1
-
-                # Apply rule-based categorization
-                rule = rule_matching.get_matching_rule(
-                    new_txn.description, new_txn.transaction_type, valid_rules
-                )
-                if rule is not None:
-                    new_txn.category = rule.category
-                    new_txn.ai_category_confidence = 1.0
-                    rule.usage_count += 1
-                    total_categorized += 1
+            new_count, categorized_count = _ingest_posted_transactions(
+                db, user, account, api_transactions, valid_rules
+            )
+            upsert_pending_rows(db, user, account, pending_transactions)
+            total_new += new_count
+            total_categorized += categorized_count
 
             # Update account last synced timestamp
             account.last_synced = get_sast_now()
@@ -455,27 +424,93 @@ def sync_historical_transactions_for_user(
     }
 
 
+def _find_existing_transaction(db: Session, user_id: int, assigned: dict):
+    native = assigned.get("native_uuid")
+    if native:
+        existing = db.query(models.BankTransaction).filter(
+            models.BankTransaction.user_id == user_id,
+            models.BankTransaction.investec_native_uuid == native,
+        ).first()
+        if existing:
+            return existing
+    return db.query(models.BankTransaction).filter(
+        models.BankTransaction.investec_uuid == assigned["investec_uuid"]
+    ).first()
+
+
+def _backfill_identity(existing: models.BankTransaction, assigned: dict) -> None:
+    if assigned.get("native_uuid") and not existing.investec_native_uuid:
+        existing.investec_native_uuid = assigned["native_uuid"]
+    if assigned.get("posted_order") is not None and existing.investec_posted_order is None:
+        existing.investec_posted_order = assigned["posted_order"]
+    if not existing.occurrence_index:
+        existing.occurrence_index = assigned["occurrence_index"]
+
+
+def _ingest_posted_transactions(db: Session, user, account, api_transactions, valid_rules):
+    """Insert missing posted occurrences without dropping same-day repeats."""
+    new_count = 0
+    categorized_count = 0
+
+    for assigned in assign_occurrences(api_transactions):
+        api_txn = assigned["api_txn"]
+        existing = _find_existing_transaction(db, user.id, assigned)
+        if existing:
+            _backfill_identity(existing, assigned)
+            continue
+
+        new_txn = models.BankTransaction(
+            user_id=user.id,
+            account_id=account.id,
+            investec_uuid=assigned["investec_uuid"],
+            investec_native_uuid=assigned.get("native_uuid"),
+            investec_posted_order=assigned.get("posted_order"),
+            occurrence_index=assigned["occurrence_index"],
+            transaction_type=api_txn.get("type"),
+            transaction_category=api_txn.get("transactionType"),
+            status=api_txn.get("status"),
+            description=api_txn.get("description", ""),
+            amount=api_txn.get("amount", 0.0),
+            transaction_date=_parse_date(api_txn.get("transactionDate")),
+            posting_date=_parse_date(api_txn.get("postingDate")),
+            value_date=_parse_date(api_txn.get("valueDate")),
+            card_number=api_txn.get("cardNumber"),
+            running_balance=api_txn.get("runningBalance"),
+            synced_at=get_sast_now()
+        )
+
+        sp = db.begin_nested()
+        try:
+            db.add(new_txn)
+            db.flush()
+            sp.commit()
+        except IntegrityError:
+            sp.rollback()
+            logger.debug(
+                "Skipping duplicate transaction %s (concurrent insert)",
+                assigned["investec_uuid"],
+            )
+            continue
+
+        new_count += 1
+        rule = rule_matching.get_matching_rule(
+            new_txn.description, new_txn.transaction_type, valid_rules
+        )
+        if rule is not None:
+            new_txn.category = rule.category
+            new_txn.ai_category_confidence = 1.0
+            new_txn.category_source = "rule"
+            new_txn.applied_rule_id = rule.id
+            rule.usage_count += 1
+            categorized_count += 1
+        apply_pending_annotations_to_posted(db, user, account, new_txn)
+
+    return new_count, categorized_count
+
+
 def _generate_transaction_uuid(api_txn: dict) -> str:
-    """
-    Generate a unique identifier for a transaction.
-
-    Investec doesn't provide transaction UUIDs, so we create one from:
-    accountId + transactionDate + amount + description (first 50 chars)
-    """
-    import hashlib
-
-    # Format amount consistently to 2 decimal places to avoid float representation issues
-    amount = api_txn.get('amount', 0.0)
-    amount_str = f"{float(amount):.2f}" if amount is not None else "0.00"
-
-    unique_string = (
-        f"{api_txn.get('accountId', '')}"
-        f"{api_txn.get('transactionDate', '')}"
-        f"{amount_str}"
-        f"{api_txn.get('description', '')[:50]}"
-    )
-
-    return hashlib.sha256(unique_string.encode()).hexdigest()
+    """Legacy hash kept for tests and backward-compatible lookups."""
+    return legacy_transaction_uuid(api_txn)
 
 
 def _parse_date(date_str: str) -> datetime:

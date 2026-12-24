@@ -38,8 +38,17 @@ function isBudgetedCategory(monthly, category) {
     return EXPENSE_CATEGORIES.includes(category) && (monthly[category] || 0) > EPSILON
 }
 
+function goalsaveFunded(txn) {
+    if (!txn?.funded_by_manual_account_id) return 0
+    const gross = debitGross(txn)
+    if (txn.funded_amount == null || txn.funded_amount === '') return gross
+    return Math.min(gross, Math.max(0, Number(txn.funded_amount) || 0))
+}
+
 function countsTowardTotalSpent(txn, monthly) {
     if (!txn || txn.hidden || txn.transaction_type !== 'DEBIT') return false
+    if (txn.status === 'PENDING') return false
+    if ((txn.splits || []).length > 0) return true
     if (!txn.category) return true
     if (txn.category === 'transfers') return false
     if (!EXPENSE_CATEGORIES.includes(txn.category)) return false
@@ -114,14 +123,38 @@ export function buildBudgetAnalysis(budget, transactions) {
     let totalSpent = 0
     let spentInBudget = 0
 
+    let goalSaveFunded = 0
+
     txns.forEach((txn) => {
         if (!countsTowardTotalSpent(txn, monthly)) return
+        const splits = txn.splits || []
+        if (splits.length > 0) {
+            splits.forEach((split) => {
+                const amount = Math.abs(Number(split.amount) || 0)
+                const category = split.category || 'uncategorized'
+                if (split.funded_by_manual_account_id) {
+                    goalSaveFunded += amount
+                    return
+                }
+                grossByCategory[category] = (grossByCategory[category] || 0) + amount
+                totalSpent += amount
+                if (isBudgetedCategory(monthly, category) || category === 'uncategorized') {
+                    netByCategory[category] = (netByCategory[category] || 0) + amount
+                    if (isBudgetedCategory(monthly, category)) spentInBudget += amount
+                }
+            })
+            return
+        }
         const gross = debitGross(txn)
+        const funded = goalsaveFunded(txn)
+        goalSaveFunded += funded
         const category = txn.category || 'uncategorized'
         grossByCategory[category] = (grossByCategory[category] || 0) + gross
         totalSpent += gross
         if (isBudgetedCategory(monthly, category)) {
-            const net = netDebit(txn)
+            const net = txn.effective_amount != null && txn.effective_amount !== ''
+                ? netDebit(txn)
+                : Math.max(0, netDebit(txn) - funded)
             netByCategory[category] += net
             spentInBudget += net
         }
@@ -166,6 +199,30 @@ export function buildBudgetAnalysis(budget, transactions) {
     })
 
     const available = budgeted + refunds + reimbursements + savingsFunding
+    const items = [...(budget?.needs || []), ...(budget?.wants || []), ...(budget?.savings || [])]
+    const categoryTier = {}
+    items.forEach((item) => {
+        if (item.excluded) return
+        const category = item.transaction_category || 'uncategorized'
+        const tier = item.allocation_tier || (item.type === 'savings' ? 'fixed' : 'disposable')
+        if (!categoryTier[category] || tier === 'fixed') categoryTier[category] = tier
+    })
+    const FIXED_DEFAULTS = new Set(['bills', 'subscriptions', 'savings', 'loan_repayment'])
+    const tierFor = (category) => categoryTier[category] || (FIXED_DEFAULTS.has(category) ? 'fixed' : 'disposable')
+    let disposableBudgeted = 0
+    let disposableSpent = 0
+    let fixedBudgeted = 0
+    let fixedSpent = 0
+    EXPENSE_CATEGORIES.forEach((key) => {
+        if (tierFor(key) === 'fixed') {
+            fixedBudgeted += monthly[key] || 0
+            fixedSpent += netByCategory[key] || 0
+        } else {
+            disposableBudgeted += monthly[key] || 0
+            disposableSpent += netByCategory[key] || 0
+        }
+    })
+    disposableSpent += netByCategory.uncategorized || 0
 
     return {
         monthly,
@@ -175,6 +232,7 @@ export function buildBudgetAnalysis(budget, transactions) {
         refunds,
         reimbursements,
         savingsFunding,
+        goalSaveFunded,
         available,
         remaining: available - totalSpent,
         netByCategory,
@@ -183,6 +241,12 @@ export function buildBudgetAnalysis(budget, transactions) {
         linkedTotal: credits.reduce((sum, credit) => sum + credit.allocated, 0),
         creditsOpen: credits.reduce((sum, credit) => sum + credit.stillOpen, 0),
         creditsReceived: credits.reduce((sum, credit) => sum + credit.amount, 0),
+        disposableBudgeted,
+        disposableSpent,
+        disposableRemaining: disposableBudgeted - disposableSpent,
+        fixedBudgeted,
+        fixedSpent,
+        categoryTier: Object.fromEntries(EXPENSE_CATEGORIES.concat(['uncategorized']).map((key) => [key, tierFor(key)])),
     }
 }
 

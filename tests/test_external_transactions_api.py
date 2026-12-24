@@ -78,6 +78,8 @@ def test_list_excludes_hidden_and_serializes_links():
     assert response.status_code == 200
     body = response.json()
     assert body["count"] == 1
+    assert "hidden_count" in body
+    assert "filters_applied" in body
     row = body["transactions"][0]
     assert row["id"] == 123
     assert row["hidden"] is False
@@ -139,3 +141,32 @@ def test_single_account_id_still_supported():
         response = client.get("/api/external/transactions", params={"account_id": "7"})
     assert response.status_code == 200
     assert bq.call_args.kwargs.get("account_ids") == [7]
+
+
+def test_hidden_only_param_accepted():
+    db = MagicMock()
+    query = MagicMock()
+    query.limit.return_value.offset.return_value.all.return_value = []
+    query.count.return_value = 0
+    with patch("app.external_transactions.build_transactions_query", return_value=query) as bq:
+        client = _make_client(db, MagicMock(id=1))
+        response = client.get("/api/external/transactions", params={"hidden_only": "true"})
+    assert response.status_code == 200
+    assert bq.call_args.kwargs.get("hidden_only") is True
+    assert response.json()["filters_applied"]["hidden_only"] is True
+
+
+def test_explicit_include_transfers_false_is_preserved():
+    db = MagicMock()
+    query = MagicMock()
+    query.limit.return_value.offset.return_value.all.return_value = []
+    query.count.return_value = 0
+    with patch("app.external_transactions.build_transactions_query", return_value=query) as bq, \
+         patch("app.external_transactions.count_hidden_transactions", return_value=0):
+        client = _make_client(db, MagicMock(id=1))
+        response = client.get(
+            "/api/external/transactions",
+            params={"account_id": "7", "include_transfers": "false"},
+        )
+    assert response.status_code == 200
+    assert bq.call_args.kwargs.get("include_transfers") is False

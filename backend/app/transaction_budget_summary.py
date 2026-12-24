@@ -12,6 +12,7 @@ from .transaction_categories import EARNINGS_CATEGORIES, category_label
 from .transaction_links import (
     apply_linked_offsets_to_spending,
     compute_offset_totals,
+    goalsave_funded_amount,
     load_user_transaction_links,
 )
 
@@ -53,7 +54,10 @@ class BudgetComparisonSummary:
     linked_offset_total: float
     linked_refund_reimbursement_offset_total: float
     linked_savings_funding_total: float
+    linked_pass_through_total: float
+    goal_save_funded_total: float = 0.0
     reimbursements_total: float
+    tiers: Optional[dict] = None
 
     @property
     def refund_credit_total(self) -> float:
@@ -101,12 +105,25 @@ def get_budgeted_amounts_by_category(
 def compute_actual_spending(
     transactions: Iterable,
     links: Optional[Iterable] = None,
+    splits_by_txn: Optional[dict] = None,
 ) -> dict[str, float]:
     """Aggregate debit spending per category, optionally netting linked offsets."""
     totals = _empty_category_totals()
+    splits_by_txn = splits_by_txn or {}
 
     for txn in transactions:
         if getattr(txn, "hidden", False):
+            continue
+        if getattr(txn, "status", None) == "PENDING":
+            continue
+        splits = splits_by_txn.get(getattr(txn, "id", None), [])
+        if splits and txn.transaction_type == "DEBIT":
+            for split in splits:
+                cat = split.category if split.category in totals else "uncategorized"
+                amount = abs(split.amount or 0.0)
+                if getattr(split, "funded_by_manual_account_id", None):
+                    continue
+                totals[cat] += amount
             continue
         if not txn.category:
             if txn.transaction_type == "DEBIT":
@@ -118,10 +135,78 @@ def compute_actual_spending(
             if txn.transaction_type == "DEBIT":
                 totals[txn.category] += abs(txn.amount)
 
+    split_ids = {txn_id for txn_id, rows in splits_by_txn.items() if rows}
     if links is not None:
-        totals = apply_linked_offsets_to_spending(totals, transactions, links)
+        unsplit = [txn for txn in transactions if getattr(txn, "id", None) not in split_ids]
+        totals = apply_linked_offsets_to_spending(totals, unsplit, links)
+        totals = _apply_split_linked_offsets(totals, transactions, links, splits_by_txn)
+
+    for txn in transactions:
+        if getattr(txn, "hidden", False) or txn.transaction_type != "DEBIT":
+            continue
+        if getattr(txn, "status", None) == "PENDING":
+            continue
+        if splits_by_txn.get(getattr(txn, "id", None)):
+            continue
+        funded = goalsave_funded_amount(txn)
+        if funded <= 0:
+            continue
+        cat = txn.category or "uncategorized"
+        if cat in totals:
+            totals[cat] = max(0.0, totals[cat] - funded)
 
     return totals
+
+
+def _apply_split_linked_offsets(totals, transactions, links, splits_by_txn) -> dict[str, float]:
+    """Spread linked offsets across unfunded split amounts."""
+    debit_by_id = {
+        txn.id: txn
+        for txn in transactions
+        if txn.transaction_type == "DEBIT" and not getattr(txn, "hidden", False)
+    }
+    linked_by_debit: dict[int, float] = {}
+    for link in links:
+        linked_by_debit[link.debit_transaction_id] = linked_by_debit.get(link.debit_transaction_id, 0.0) + link.amount
+
+    adjusted = dict(totals)
+    for debit_id, linked in linked_by_debit.items():
+        splits = splits_by_txn.get(debit_id) or []
+        debit = debit_by_id.get(debit_id)
+        if not splits or debit is None or linked <= 0:
+            continue
+        unfunded = [
+            split for split in splits if not getattr(split, "funded_by_manual_account_id", None)
+        ]
+        unfunded_total = sum(abs(split.amount or 0.0) for split in unfunded)
+        if unfunded_total <= 0:
+            continue
+        remaining = min(linked, unfunded_total)
+        for split in unfunded:
+            share = remaining * (abs(split.amount or 0.0) / unfunded_total)
+            cat = split.category if split.category in adjusted else "uncategorized"
+            adjusted[cat] = max(0.0, adjusted[cat] - share)
+    return adjusted
+
+
+def goalsave_funded_total_for(transactions, splits_by_txn=None) -> float:
+    splits_by_txn = splits_by_txn or {}
+    total = 0.0
+    for txn in transactions:
+        if txn.transaction_type != "DEBIT" or getattr(txn, "hidden", False):
+            continue
+        if getattr(txn, "status", None) == "PENDING":
+            continue
+        splits = splits_by_txn.get(getattr(txn, "id", None)) or []
+        if splits:
+            total += sum(
+                abs(split.amount or 0.0)
+                for split in splits
+                if getattr(split, "funded_by_manual_account_id", None)
+            )
+        else:
+            total += goalsave_funded_amount(txn)
+    return total
 
 
 def build_budget_comparison(
@@ -136,7 +221,10 @@ def build_budget_comparison(
     links = load_user_transaction_links(db, user_id)
 
     budgeted = get_budgeted_amounts_by_category(db, user_id, year, month)
-    actual = compute_actual_spending(transaction_list, links)
+    from .transaction_splits import load_splits_by_transaction
+
+    splits_by_txn = load_splits_by_transaction(db, user_id)
+    actual = compute_actual_spending(transaction_list, links, splits_by_txn)
 
     has_budget = any(budgeted[cat] > 0 for cat in COMPARISON_CATEGORIES) or budgeted["income"] > 0
     if not has_budget:
@@ -179,5 +267,81 @@ def build_budget_comparison(
         linked_offset_total=offsets.linked_offset_total,
         linked_refund_reimbursement_offset_total=offsets.linked_refund_reimbursement_offset_total,
         linked_savings_funding_total=offsets.linked_savings_funding_total,
+        linked_pass_through_total=offsets.linked_pass_through_total,
+        goal_save_funded_total=goalsave_funded_total_for(transaction_list, splits_by_txn),
         reimbursements_total=offsets.reimbursements_total,
+        tiers=_build_tiers(db, user_id, rows, year, month),
     )
+
+
+def build_safe_to_spend(db: Session, user_id: int, transactions, pending_transactions, year=None, month=None) -> dict:
+    summary = build_budget_comparison(db, user_id, transactions, year, month)
+    disposable = (summary.tiers or {}).get("disposable", {}) if summary else {}
+    fixed = (summary.tiers or {}).get("fixed", {}) if summary else {}
+    disposable_budget = float(disposable.get("budgeted") or 0.0)
+    posted_spend = float(disposable.get("spent") or 0.0)
+    mapping = _category_tiers(db, user_id, year, month)
+    pending_spend = 0.0
+    for txn in pending_transactions:
+        if getattr(txn, "hidden", False) or txn.transaction_type != "DEBIT":
+            continue
+        category = txn.category or "uncategorized"
+        if mapping.get(category, "disposable") != "disposable":
+            continue
+        pending_spend += max(0.0, abs(txn.amount or 0.0) - goalsave_funded_amount(txn))
+    upcoming = max(0.0, float(fixed.get("budgeted") or 0.0) - float(fixed.get("spent") or 0.0))
+    return {
+        "disposable_budget": disposable_budget,
+        "posted_disposable_spend": posted_spend,
+        "pending_disposable_spend": pending_spend,
+        "upcoming_committed_unpaid": upcoming,
+        "safe_to_spend": disposable_budget - posted_spend - pending_spend,
+    }
+
+
+FIXED_DEFAULT_CATEGORIES = {"bills", "subscriptions", "savings", "loan_repayment"}
+
+
+def _category_tiers(db: Session, user_id: int, year: Optional[int], month: Optional[int]) -> dict[str, str]:
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    mapping = {cat: ("fixed" if cat in FIXED_DEFAULT_CATEGORIES else "disposable") for cat in COMPARISON_CATEGORIES}
+    if user is None:
+        return mapping
+    plan = load_resolved_plan(db, user, year, month)
+    seen = set()
+    for item in plan.lines:
+        if item.excluded:
+            continue
+        cat = item.transaction_category or "uncategorized"
+        tier = getattr(item, "allocation_tier", None) or (
+            "fixed" if (item.type == "savings" or cat in FIXED_DEFAULT_CATEGORIES) else "disposable"
+        )
+        if cat not in seen:
+            mapping[cat] = tier
+            seen.add(cat)
+        elif mapping.get(cat) != "fixed" and tier == "fixed":
+            mapping[cat] = "fixed"
+    return mapping
+
+
+def _build_tiers(db, user_id, rows, year, month) -> dict:
+    mapping = _category_tiers(db, user_id, year, month)
+    tiers = {
+        "fixed": {"budgeted": 0.0, "spent": 0.0, "remaining": 0.0, "rows": []},
+        "disposable": {"budgeted": 0.0, "spent": 0.0, "remaining": 0.0, "rows": []},
+    }
+    for row in rows:
+        tier = mapping.get(row.category_key, "disposable")
+        bucket = tiers[tier]
+        payload = {
+            "category_key": row.category_key,
+            "label": row.label,
+            "budgeted": row.budgeted,
+            "actual": row.actual,
+            "remaining": row.remaining,
+        }
+        bucket["rows"].append(payload)
+        bucket["budgeted"] += row.budgeted
+        bucket["spent"] += row.actual
+        bucket["remaining"] += row.remaining
+    return tiers

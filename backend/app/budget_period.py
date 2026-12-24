@@ -6,6 +6,8 @@ Period "Jan 2026" = period that ends in January = Dec 22, 2025 – Jan 21, 2026 
 from calendar import monthrange
 from datetime import date, timedelta
 
+from sqlalchemy import or_
+
 
 def get_period_dates_for_end_month(year: int, month: int, start_day: int) -> tuple[date, date]:
     """
@@ -38,6 +40,117 @@ def get_period_dates_for_end_month(year: int, month: int, start_day: int) -> tup
     from_date = date(prev_year, prev_month, from_day)
 
     return (from_date, to_date)
+
+
+def resolve_period_dates(db, user, year: int, month: int) -> tuple[date, date]:
+    """Honor custom Budget period dates when present, else the user's start day."""
+    from .budget_plans import start_day_for_user
+
+    budget = None
+    if db is not None and user is not None:
+        from . import models
+
+        budget = (
+            db.query(models.Budget)
+            .filter(
+                models.Budget.user_id == user.id,
+                models.Budget.period_end_year == year,
+                models.Budget.period_end_month == month,
+            )
+            .first()
+        )
+    if budget and budget.period_start_date and budget.period_end_date:
+        return budget.period_start_date, budget.period_end_date
+    start_day = start_day_for_user(user) if user is not None else 1
+    return get_period_dates_for_end_month(year, month, start_day)
+
+
+def get_current_period_for_user(db, user, today: date) -> tuple[date, date, int, int]:
+    start_day = 1
+    if user is not None:
+        from .budget_plans import start_day_for_user
+
+        start_day = start_day_for_user(user)
+    from_date, to_date = get_current_period(today, start_day)
+    year, month = to_date.year, to_date.month
+    candidates = [
+        adjacent_period(year, month, -1),
+        (year, month),
+        adjacent_period(year, month, 1),
+    ]
+    for cand_year, cand_month in candidates:
+        custom_from, custom_to = resolve_period_dates(db, user, cand_year, cand_month)
+        if custom_from <= today <= custom_to:
+            return custom_from, custom_to, cand_year, cand_month
+    custom_from, custom_to = resolve_period_dates(db, user, year, month)
+    return custom_from, custom_to, year, month
+
+
+def period_key_for(year: int, month: int) -> str:
+    return f"{year}-{int(month):02d}"
+
+
+def apply_period_overrides(transactions, period_key: str, extra_overridden=None):
+    """Keep in-range rows unless they were moved to another period, then add overrides in."""
+    kept = [
+        txn
+        for txn in transactions
+        if not getattr(txn, "budget_period_override", None) or txn.budget_period_override == period_key
+    ]
+    seen = {txn.id for txn in kept}
+    for txn in extra_overridden or []:
+        if txn.id not in seen:
+            kept.append(txn)
+            seen.add(txn.id)
+    return kept
+
+
+def load_transactions_overridden_into_period(db, user_id: int, period_key: str, include_hidden: bool = False):
+    from . import models
+
+    query = db.query(models.BankTransaction).filter(
+        models.BankTransaction.user_id == user_id,
+        models.BankTransaction.budget_period_override == period_key,
+        or_(
+            models.BankTransaction.status.is_(None),
+            models.BankTransaction.status != "PENDING",
+        ),
+    )
+    if not include_hidden:
+        query = query.filter(models.BankTransaction.hidden.isnot(True))
+    return query.all()
+
+
+def period_has_custom_dates(db, user, year: int, month: int) -> bool:
+    if db is None or user is None:
+        return False
+    from . import models
+
+    budget = (
+        db.query(models.Budget)
+        .filter(
+            models.Budget.user_id == user.id,
+            models.Budget.period_end_year == year,
+            models.Budget.period_end_month == month,
+        )
+        .first()
+    )
+    return bool(budget and budget.period_start_date and budget.period_end_date)
+
+
+def adjacent_period(year: int, month: int, delta: int) -> tuple[int, int]:
+    month += delta
+    while month < 1:
+        month += 12
+        year -= 1
+    while month > 12:
+        month -= 12
+        year += 1
+    return year, month
+
+
+def periods_overlap(start_a: date, end_a: date, start_b: date, end_b: date) -> bool:
+    return start_a <= end_b and start_b <= end_a
 
 
 def get_current_period(reference_date: date, start_day: int) -> tuple[date, date]:

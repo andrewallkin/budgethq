@@ -144,9 +144,9 @@ export default function BudgetDashboard() {
                         formatDateSafe,
                     )
                 )
-                setNeeds((budgetRes.data.needs || []).map(item => ({ ...item, transaction_category: item.transaction_category || 'uncategorized', excluded: item.excluded ?? false })))
-                setWants((budgetRes.data.wants || []).map(item => ({ ...item, transaction_category: item.transaction_category || 'uncategorized', excluded: item.excluded ?? false })))
-                setSavings((budgetRes.data.savings || []).map(item => ({ ...item, transaction_category: item.transaction_category || 'uncategorized', excluded: item.excluded ?? false })))
+                setNeeds((budgetRes.data.needs || []).map(item => ({ ...item, transaction_category: item.transaction_category || 'uncategorized', excluded: item.excluded ?? false, allocation_tier: item.allocation_tier || 'disposable' })))
+                setWants((budgetRes.data.wants || []).map(item => ({ ...item, transaction_category: item.transaction_category || 'uncategorized', excluded: item.excluded ?? false, allocation_tier: item.allocation_tier || 'disposable' })))
+                setSavings((budgetRes.data.savings || []).map(item => ({ ...item, transaction_category: item.transaction_category || 'uncategorized', excluded: item.excluded ?? false, allocation_tier: item.allocation_tier || 'fixed' })))
                 setPlanMeta({
                     plan_source: budgetRes.data.plan_source,
                     source_period_end_year: budgetRes.data.source_period_end_year,
@@ -223,7 +223,7 @@ export default function BudgetDashboard() {
     const addCategory = (type, name, amount = 0, transactionCategory = 'uncategorized') => {
         if (planMeta?.editable === false) return
         setHasUserEdited(true)
-        const newItem = { name, amount, transaction_category: transactionCategory, excluded: false }
+        const newItem = { name, amount, transaction_category: transactionCategory, excluded: false, allocation_tier: type === 'savings' ? 'fixed' : 'disposable' }
         if (type === 'needs') setNeeds([...needs, newItem])
         else if (type === 'wants') setWants([...wants, newItem])
         else setSavings([...savings, newItem])
@@ -262,6 +262,13 @@ export default function BudgetDashboard() {
     const additionalIncome = additionalIncomeTotal(latestPayslip)
     const totalSpent = totalNeeds + totalWants + totalSavings
     const remaining = netIncome - totalSpent
+    const allLines = [...needs, ...wants, ...savings]
+    const fixedTotal = allLines
+        .filter((item) => (item.allocation_tier || 'disposable') === 'fixed')
+        .reduce((sum, item) => sum + (Number(item.amount) || 0), 0)
+    const disposableTotal = allLines
+        .filter((item) => (item.allocation_tier || 'disposable') !== 'fixed')
+        .reduce((sum, item) => sum + (Number(item.amount) || 0), 0)
     const isOverBudget = remaining < 0
 
     // Percentage calculation helper
@@ -410,6 +417,27 @@ export default function BudgetDashboard() {
                             </p>
                         </BlurredValue>
                         <SummaryMeta rows={remainingRows} />
+                    </div>
+                </div>
+            </PaperCard>
+
+            <PaperCard className="overflow-hidden">
+                <div className="grid grid-cols-1 divide-y divide-[var(--paper-line)] md:grid-cols-2 md:divide-x md:divide-y-0">
+                    <div className="flex flex-col p-5 sm:p-6">
+                        <p className={paperEyebrow}>Fixed / committed</p>
+                        <BlurredValue>
+                            <p className={`mt-3 text-3xl text-[var(--paper-ink)] ${paperMoney}`}>
+                                {formatCurrency(fixedTotal)}
+                            </p>
+                        </BlurredValue>
+                    </div>
+                    <div className="flex flex-col p-5 sm:p-6">
+                        <p className={paperEyebrow}>Disposable budget</p>
+                        <BlurredValue>
+                            <p className={`mt-3 text-3xl text-[var(--paper-ink)] ${paperMoney}`}>
+                                {formatCurrency(disposableTotal)}
+                            </p>
+                        </BlurredValue>
                     </div>
                 </div>
             </PaperCard>
@@ -735,6 +763,13 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, readOnly = 
                     labels={CATEGORY_LABELS}
                     swatchFor={(key) => CATEGORY_COLORS[key] || '#9ca3af'}
                     onChange={(next) => onUpdate(index, 'transaction_category', next)}
+                    disabled={readOnly}
+                />
+                <QuietMenu
+                    value={item.allocation_tier || 'disposable'}
+                    options={['fixed', 'disposable']}
+                    labels={{ fixed: 'Fixed', disposable: 'Disposable' }}
+                    onChange={(next) => onUpdate(index, 'allocation_tier', next)}
                     disabled={readOnly}
                 />
                 <BlurredValue as="div" className="flex w-28 shrink-0 items-center justify-end gap-1">

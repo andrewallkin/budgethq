@@ -232,6 +232,8 @@ export default function BudgetAnalysis() {
     const [expandedCategory, setExpandedCategory] = useState(null)
     const [expandedCreditId, setExpandedCreditId] = useState(null)
     const [showIdleCategories, setShowIdleCategories] = useState(false)
+    const [safeToSpend, setSafeToSpend] = useState(null)
+    const [customDates, setCustomDates] = useState(false)
 
     const rememberCurrentPeriod = (year, month) => {
         const key = monthKeyFromParts(year, month)
@@ -266,10 +268,17 @@ export default function BudgetAnalysis() {
                 axios.get(`/api/budget/period?year=${year}&month=${month}`),
             ])
             const { from_date: fromDate, to_date: toDate } = periodResponse.data
-            const txns = await axios.get(`/api/investec/transactions?from_date=${fromDate}&to_date=${toDate}&limit=500`)
+            const txns = await axios.get(`/api/investec/transactions?from_date=${fromDate}&to_date=${toDate}&limit=500&period_key=${selectedMonth}`)
             setBudget(budgetResponse.data)
             setPeriodRange({ from_date: fromDate, to_date: toDate })
-            setTransactions(txns.data)
+            setCustomDates(Boolean(periodResponse.data?.custom))
+            setTransactions(Array.isArray(txns.data) ? txns.data : txns.data?.transactions || [])
+            try {
+                const safeResponse = await axios.get('/api/budget/safe-to-spend')
+                setSafeToSpend(safeResponse.data)
+            } catch {
+                setSafeToSpend(null)
+            }
         } catch (err) {
             setError(err.response?.data?.detail || 'Failed to load data')
         } finally {
@@ -344,6 +353,13 @@ export default function BudgetAnalysis() {
             isCurrent={currentPeriodKey != null && selectedMonth === currentPeriodKey}
             onChange={setSelectedMonth}
             onCurrent={handleCurrentMonth}
+            periodRange={periodRange}
+            customDates={customDates}
+            onSaveDates={async (dates) => {
+                const [year, month] = selectedMonth.split('-').map(Number)
+                await axios.patch(`/api/budget/period/${year}/${month}/dates`, dates)
+                await fetchData()
+            }}
         />
     ) : null
 
@@ -487,6 +503,74 @@ export default function BudgetAnalysis() {
             )}
 
             <section>
+                <p className="mb-2 text-xs font-medium uppercase tracking-[0.12em] text-[var(--paper-muted)]">Safe to spend</p>
+                <PaperCard>
+                    <div className="grid grid-cols-1 divide-y divide-[var(--paper-line)] md:grid-cols-3 md:divide-x md:divide-y-0">
+                        <Figure
+                            label="Safe to spend"
+                            value={formatCurrency(safeToSpend?.safe_to_spend ?? summary.disposableRemaining)}
+                            toneClass={(safeToSpend?.safe_to_spend ?? summary.disposableRemaining) < 0 ? paperMoneyTone(-1) : 'text-[var(--paper-ink)]'}
+                            tip="Disposable budget minus posted and pending disposable spend. This figure never uses the Daily available balance or overdraft."
+                        />
+                        <Figure
+                            label="Posted disposable"
+                            value={formatCurrency(safeToSpend?.posted_disposable_spend ?? summary.disposableSpent)}
+                            tip="Posted disposable spend after links, pass-throughs, GoalSave funding, and splits."
+                        />
+                        <Figure
+                            label="Pending disposable"
+                            align="end"
+                            value={formatCurrency(safeToSpend?.pending_disposable_spend ?? 0)}
+                            tip="Pending card charges still open this period. Dismissed or expired holds are left out."
+                        />
+                    </div>
+                    <div className="grid grid-cols-1 divide-y divide-[var(--paper-line)] border-t border-[var(--paper-line)] md:grid-cols-3 md:divide-x md:divide-y-0">
+                        <Figure
+                            label="Disposable budget"
+                            value={formatCurrency(safeToSpend?.disposable_budget ?? summary.disposableBudgeted)}
+                            tip="Budget lines marked Disposable."
+                        />
+                        <Figure
+                            label="Upcoming committed"
+                            value={formatCurrency(safeToSpend?.upcoming_committed_unpaid ?? Math.max(0, summary.fixedBudgeted - summary.fixedSpent))}
+                            tip="Fixed bills still unpaid this period. Shown separately from safe to spend."
+                        />
+                        <Figure
+                            label="Days left"
+                            align="end"
+                            value={safeToSpend?.days_left_in_period ?? '—'}
+                            tip="Days remaining in the current budget period."
+                        />
+                    </div>
+                </PaperCard>
+            </section>
+
+            <section>
+                <p className="mb-2 text-xs font-medium uppercase tracking-[0.12em] text-[var(--paper-muted)]">Disposable</p>
+                <PaperCard>
+                    <div className="grid grid-cols-1 divide-y divide-[var(--paper-line)] md:grid-cols-3 md:divide-x md:divide-y-0">
+                        <Figure
+                            label="Disposable remaining"
+                            value={formatCurrency(summary.disposableRemaining)}
+                            toneClass={summary.disposableRemaining < 0 ? paperMoneyTone(-1) : 'text-[var(--paper-ink)]'}
+                            tip="Disposable budget minus net disposable spend after linked offsets."
+                        />
+                        <Figure
+                            label="Disposable budget"
+                            value={formatCurrency(summary.disposableBudgeted)}
+                            tip="Budget lines marked Disposable."
+                        />
+                        <Figure
+                            label="Disposable spent"
+                            align="end"
+                            value={formatCurrency(summary.disposableSpent)}
+                            tip="Net spend in disposable categories, including uncategorised."
+                        />
+                    </div>
+                </PaperCard>
+            </section>
+
+            <section>
                 <p className="mb-2 text-xs font-medium uppercase tracking-[0.12em] text-[var(--paper-muted)]">Plan</p>
                 <PaperCard>
                     <div className="grid grid-cols-1 divide-y divide-[var(--paper-line)] md:grid-cols-2 md:divide-x md:divide-y-0">
@@ -546,6 +630,15 @@ export default function BudgetAnalysis() {
                             ) : null}
                         </Figure>
                     </div>
+                    {summary.goalSaveFunded > 0 ? (
+                        <p className="border-t border-[var(--paper-line)] px-5 py-3 text-sm text-[var(--paper-muted)] sm:px-6">
+                            GoalSave funded{' '}
+                            <BlurredValue className={`text-[var(--paper-ink)] ${paperMoney}`}>
+                                {formatCurrency(summary.goalSaveFunded)}
+                            </BlurredValue>
+                            {' '}is kept out of refund and reimbursement totals.
+                        </p>
+                    ) : null}
                 </PaperCard>
             </section>
 
@@ -592,7 +685,15 @@ export default function BudgetAnalysis() {
                                 </tr>
                             </thead>
                             <tbody className={paperDivider}>
-                                {visibleRows.map(renderComparisonRow)}
+                                {visibleRows.filter((row) => (summary.categoryTier?.[row.key] || 'disposable') !== 'fixed').map(renderComparisonRow)}
+                                {visibleRows.some((row) => summary.categoryTier?.[row.key] === 'fixed') ? (
+                                    <tr>
+                                        <td colSpan={5} className="bg-[var(--paper-canvas)] px-4 py-2 text-xs font-medium uppercase tracking-[0.12em] text-[var(--paper-muted)]">
+                                            Fixed / committed
+                                        </td>
+                                    </tr>
+                                ) : null}
+                                {visibleRows.filter((row) => summary.categoryTier?.[row.key] === 'fixed').map(renderComparisonRow)}
                             </tbody>
                         </table>
                     </div>

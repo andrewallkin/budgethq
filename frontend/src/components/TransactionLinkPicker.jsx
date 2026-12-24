@@ -4,7 +4,7 @@ import { Search } from 'lucide-react'
 import BlurredValue from './BlurredValue'
 import { formatCurrency, formatDateSafe } from '../utils/numberFormatting'
 import { CATEGORY_LABELS } from '../utils/transactionCategories'
-import { creditMayLinkToDebit } from '../utils/transactionLinkEligibility'
+import { creditMayLinkToDebit, creditMayPassThrough } from '../utils/transactionLinkEligibility'
 import { PaperDialog, paperEyebrow, paperField, paperMoney, paperMoneyTone } from './appUi'
 
 export default function TransactionLinkPicker({
@@ -53,11 +53,12 @@ export default function TransactionLinkPicker({
             params.append('transaction_type', isDebit ? 'CREDIT' : 'DEBIT')
 
             const response = await axios.get(`/api/investec/transactions?${params.toString()}`)
-            const filtered = response.data.filter((txn) => {
+            const rows = Array.isArray(response.data) ? response.data : response.data?.transactions || []
+            const filtered = rows.filter((txn) => {
                 if (txn.id === sourceTransaction.id) return false
                 if (openAmount(txn) <= 0.009) return false
                 if (isDebit) {
-                    return creditMayLinkToDebit(txn, primaryAccountId)
+                    return creditMayLinkToDebit(txn, primaryAccountId) || creditMayPassThrough(txn)
                 }
                 return txn.transaction_type === 'DEBIT'
             })
@@ -74,9 +75,12 @@ export default function TransactionLinkPicker({
         setError('')
         try {
             const linkable = Math.min(openAmount(sourceTransaction), openAmount(targetTxn))
+            const passThrough = isDebit
+                ? creditMayPassThrough(targetTxn)
+                : creditMayPassThrough(sourceTransaction)
             const body = isDebit
-                ? { credit_transaction_id: targetTxn.id, amount: linkable }
-                : { debit_transaction_id: targetTxn.id, amount: linkable }
+                ? { credit_transaction_id: targetTxn.id, amount: linkable, link_type: passThrough ? 'pass_through' : 'offset' }
+                : { debit_transaction_id: targetTxn.id, amount: linkable, link_type: passThrough ? 'pass_through' : 'offset' }
             await axios.post(`/api/investec/transactions/${sourceTransaction.id}/links`, body)
             onLinked?.()
             onClose()

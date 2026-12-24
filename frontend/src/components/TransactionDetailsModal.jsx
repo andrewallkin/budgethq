@@ -1,11 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import axios from 'axios'
-import { Trash2, Link2, Unlink } from 'lucide-react'
+import { Trash2, Link2, Unlink, Eye, EyeOff } from 'lucide-react'
 import BlurredValue from './BlurredValue'
 import { formatCurrency, formatDateSafe } from '../utils/numberFormatting'
 import TransactionLinkPicker from './TransactionLinkPicker'
-import { CATEGORY_LABELS } from '../utils/transactionCategories'
-import { creditMayLinkToDebit } from '../utils/transactionLinkEligibility'
+import { CATEGORIES, CATEGORY_LABELS, EXPENSE_CATEGORIES } from '../utils/transactionCategories'
+import { creditMayLinkToDebit, creditMayPassThrough } from '../utils/transactionLinkEligibility'
 import {
     PaperDialog,
     paperBtnDanger,
@@ -38,6 +38,47 @@ export default function TransactionDetailsModal({
     const [showLinkPicker, setShowLinkPicker] = useState(false)
     const [unlinkingId, setUnlinkingId] = useState(null)
     const [linkError, setLinkError] = useState('')
+    const [hiding, setHiding] = useState(false)
+    const [hideError, setHideError] = useState('')
+    const [manualAccounts, setManualAccounts] = useState([])
+    const [fundingAccountId, setFundingAccountId] = useState('')
+    const [fundingAmount, setFundingAmount] = useState('')
+    const [fundingError, setFundingError] = useState('')
+    const [periodOverride, setPeriodOverride] = useState('')
+    const [splitRows, setSplitRows] = useState([])
+    const [splitError, setSplitError] = useState('')
+    const [note, setNote] = useState('')
+    const [createRule, setCreateRule] = useState(false)
+    const [periodError, setPeriodError] = useState('')
+
+    useEffect(() => {
+        if (!isOpen) return
+        axios.get('/api/manual-accounts').then((response) => {
+            setManualAccounts(Array.isArray(response.data) ? response.data : [])
+        }).catch(() => setManualAccounts([]))
+    }, [isOpen])
+
+    useEffect(() => {
+        setFundingAccountId(transaction?.funded_by_manual_account_id ? String(transaction.funded_by_manual_account_id) : '')
+        setFundingAmount(transaction?.funded_amount != null ? String(transaction.funded_amount) : '')
+        setPeriodOverride(transaction?.budget_period_override || '')
+        setNote(transaction?.note || '')
+        const existing = transaction?.splits || []
+        setSplitRows(
+            existing.length > 0
+                ? existing.map((split) => ({
+                    amount: String(split.amount ?? ''),
+                    category: split.category || 'groceries',
+                    funded_by_manual_account_id: split.funded_by_manual_account_id ? String(split.funded_by_manual_account_id) : '',
+                }))
+                : [
+                    { amount: '', category: transaction?.category && EXPENSE_CATEGORIES.includes(transaction.category) ? transaction.category : 'groceries', funded_by_manual_account_id: '' },
+                    { amount: '', category: 'household_home', funded_by_manual_account_id: '' },
+                ]
+        )
+        setSplitError('')
+        setCreateRule(false)
+    }, [transaction?.id, transaction?.funded_by_manual_account_id, transaction?.funded_amount, transaction?.budget_period_override, transaction?.note, transaction?.splits, transaction?.category])
 
     if (!transaction) return null
 
@@ -50,7 +91,9 @@ export default function TransactionDetailsModal({
             : Math.abs(transaction.amount)
     const canLink =
         (isDebit && openAmount > 0.009) ||
-        (isCredit && creditMayLinkToDebit(transaction, primaryAccountId) && openAmount > 0.009)
+        (isCredit && creditMayLinkToDebit(transaction, primaryAccountId) && openAmount > 0.009) ||
+        (isCredit && creditMayPassThrough(transaction) && openAmount > 0.009)
+    const passThrough = isCredit && creditMayPassThrough(transaction)
 
     const confidenceTone =
         confidence == null
@@ -77,6 +120,34 @@ export default function TransactionDetailsModal({
     const handleLinked = async () => {
         setShowLinkPicker(false)
         await onTransactionUpdated?.()
+    }
+
+    const handleSaveFunding = async () => {
+        setFundingError('')
+        try {
+            await axios.patch(`/api/investec/transactions/${transaction.id}`, {
+                funded_by_manual_account_id: fundingAccountId ? Number(fundingAccountId) : null,
+                funded_amount: fundingAmount === '' ? null : Number(fundingAmount),
+            })
+            await onTransactionUpdated?.()
+        } catch (err) {
+            setFundingError(err.response?.data?.detail || 'Failed to save GoalSave funding')
+        }
+    }
+
+    const handleToggleHidden = async () => {
+        setHiding(true)
+        setHideError('')
+        try {
+            await axios.patch(`/api/investec/transactions/${transaction.id}`, {
+                hidden: !transaction.hidden,
+            })
+            await onTransactionUpdated?.()
+        } catch (err) {
+            setHideError(err.response?.data?.detail || 'Failed to update hidden state')
+        } finally {
+            setHiding(false)
+        }
     }
 
     const displayAmount =
@@ -109,6 +180,19 @@ export default function TransactionDetailsModal({
                         >
                             <Trash2 className="h-4 w-4" aria-hidden="true" />
                             {deletingId === transaction.id ? 'Deleting…' : 'Delete'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleToggleHidden}
+                            disabled={hiding}
+                            className={paperBtnGhost}
+                        >
+                            {transaction.hidden ? (
+                                <Eye className="h-4 w-4" aria-hidden="true" />
+                            ) : (
+                                <EyeOff className="h-4 w-4" aria-hidden="true" />
+                            )}
+                            {hiding ? 'Saving…' : transaction.hidden ? 'Unhide' : 'Hide'}
                         </button>
                         <button type="button" onClick={onClose} className={`${paperBtnGhost} sm:ml-auto`}>
                             Close
@@ -162,7 +246,8 @@ export default function TransactionDetailsModal({
                                                 {link.description}
                                             </p>
                                             <p className="text-xs text-[var(--paper-muted)]">
-                                                Credit offset:{' '}
+                                                {link.link_type === 'pass_through' ? 'Funded by' : 'Credit offset'}:{' '}
+                                                {link.link_type === 'pass_through' ? `${link.description} · ` : ''}
                                                 <BlurredValue>{formatCurrency(link.link_amount)}</BlurredValue>
                                             </p>
                                         </div>
@@ -188,7 +273,8 @@ export default function TransactionDetailsModal({
                                                 {link.description}
                                             </p>
                                             <p className="text-xs text-[var(--paper-muted)]">
-                                                Linked expense:{' '}
+                                                {link.link_type === 'pass_through' ? 'Funded' : 'Linked expense'}:{' '}
+                                                {link.link_type === 'pass_through' ? `${link.description} · ` : ''}
                                                 <BlurredValue>{formatCurrency(link.link_amount)}</BlurredValue>
                                             </p>
                                         </div>
@@ -208,6 +294,212 @@ export default function TransactionDetailsModal({
                         </div>
                     )}
 
+                    {hideError && (
+                        <p className="text-sm text-[var(--paper-brick)]">{hideError}</p>
+                    )}
+
+                    {transaction.hidden && (
+                        <p className="text-sm text-[var(--paper-muted)]">
+                            This transaction is hidden from listings and budget totals.
+                        </p>
+                    )}
+
+                    {isDebit && (
+                        <div className="space-y-2">
+                            <p className={paperEyebrow}>Funded by GoalSave</p>
+                            <select
+                                value={fundingAccountId}
+                                onChange={(e) => setFundingAccountId(e.target.value)}
+                                className="w-full rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm text-[var(--paper-ink)]"
+                            >
+                                <option value="">Not GoalSave-funded</option>
+                                {manualAccounts.map((account) => (
+                                    <option key={account.id} value={account.id}>{account.name}</option>
+                                ))}
+                            </select>
+                            <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={fundingAmount}
+                                onChange={(e) => setFundingAmount(e.target.value)}
+                                placeholder="Funded amount (optional)"
+                                className="w-full rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm text-[var(--paper-ink)]"
+                            />
+                            {fundingError && <p className="text-sm text-[var(--paper-brick)]">{fundingError}</p>}
+                            <button type="button" onClick={handleSaveFunding} className={`${paperBtnGhost} w-full`}>
+                                Save funding
+                            </button>
+                        </div>
+                    )}
+
+                    {isDebit && (
+                        <form
+                            className="space-y-2"
+                            onSubmit={async (event) => {
+                                event.preventDefault()
+                                setSplitError('')
+                                const total = Math.abs(Number(transaction.amount) || 0)
+                                const cleaned = splitRows
+                                    .map((row) => ({
+                                        amount: Number(row.amount) || 0,
+                                        category: row.category,
+                                        funded_by_manual_account_id: row.funded_by_manual_account_id
+                                            ? Number(row.funded_by_manual_account_id)
+                                            : null,
+                                    }))
+                                    .filter((row) => row.amount > 0)
+                                const allocated = cleaned.reduce((sum, row) => sum + row.amount, 0)
+                                if (cleaned.length === 0) {
+                                    try {
+                                        await axios.put(`/api/investec/transactions/${transaction.id}/splits`, { splits: [] })
+                                        await onTransactionUpdated?.()
+                                    } catch (err) {
+                                        setSplitError(err.response?.data?.detail || 'Failed to clear splits')
+                                    }
+                                    return
+                                }
+                                if (Math.abs(allocated - total) > 0.01) {
+                                    setSplitError(`Split amounts must add up to ${formatCurrency(total)}. Remaining ${formatCurrency(total - allocated)}.`)
+                                    return
+                                }
+                                try {
+                                    await axios.put(`/api/investec/transactions/${transaction.id}/splits`, { splits: cleaned })
+                                    await onTransactionUpdated?.()
+                                } catch (err) {
+                                    setSplitError(err.response?.data?.detail || 'Failed to save splits')
+                                }
+                            }}
+                        >
+                            <p className={paperEyebrow}>Split</p>
+                            {splitRows.map((row, index) => (
+                                <div key={`split-${index}`} className="grid grid-cols-1 gap-2 sm:grid-cols-[7rem_1fr_1fr]">
+                                    <div>
+                                        <label className="sr-only" htmlFor={`split-amount-${index}`}>Split amount {index + 1}</label>
+                                        <input
+                                            id={`split-amount-${index}`}
+                                            type="number"
+                                            min="0"
+                                            step="0.01"
+                                            value={row.amount}
+                                            onChange={(e) => setSplitRows((prev) => prev.map((item, i) => i === index ? { ...item, amount: e.target.value } : item))}
+                                            onBlur={() => {
+                                                const total = Math.abs(Number(transaction.amount) || 0)
+                                                const allocated = splitRows.reduce((sum, item) => sum + (Number(item.amount) || 0), 0)
+                                                if (allocated > 0 && Math.abs(allocated - total) > 0.01) {
+                                                    setSplitError(`Remaining ${formatCurrency(total - allocated)}`)
+                                                } else {
+                                                    setSplitError('')
+                                                }
+                                            }}
+                                            placeholder="Amount"
+                                            className="w-full rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="sr-only" htmlFor={`split-category-${index}`}>Split category {index + 1}</label>
+                                        <select
+                                            id={`split-category-${index}`}
+                                            value={row.category}
+                                            onChange={(e) => setSplitRows((prev) => prev.map((item, i) => i === index ? { ...item, category: e.target.value } : item))}
+                                            className="w-full rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm"
+                                        >
+                                            {CATEGORIES.map((cat) => (
+                                                <option key={cat} value={cat}>{CATEGORY_LABELS[cat] || cat}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="sr-only" htmlFor={`split-funding-${index}`}>GoalSave for split {index + 1}</label>
+                                        <select
+                                            id={`split-funding-${index}`}
+                                            value={row.funded_by_manual_account_id}
+                                            onChange={(e) => setSplitRows((prev) => prev.map((item, i) => i === index ? { ...item, funded_by_manual_account_id: e.target.value } : item))}
+                                            className="w-full rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm"
+                                        >
+                                            <option value="">Personal budget</option>
+                                            {manualAccounts.map((account) => (
+                                                <option key={account.id} value={account.id}>{account.name}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                </div>
+                            ))}
+                            <p className="text-xs text-[var(--paper-muted)]">
+                                Remaining{' '}
+                                {formatCurrency(
+                                    Math.abs(Number(transaction.amount) || 0)
+                                    - splitRows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0)
+                                )}
+                            </p>
+                            {splitError && <p className="text-sm text-[var(--paper-brick)]" role="alert">{splitError}</p>}
+                            <div className="flex gap-2">
+                                <button
+                                    type="button"
+                                    className={`${paperBtnGhost} flex-1`}
+                                    onClick={() => setSplitRows((prev) => [...prev, { amount: '', category: 'groceries', funded_by_manual_account_id: '' }])}
+                                >
+                                    Add split
+                                </button>
+                                <button type="submit" className={`${paperBtnGhost} flex-1`}>
+                                    Save split
+                                </button>
+                            </div>
+                        </form>
+                    )}
+
+                    <form
+                        className="space-y-2"
+                        onSubmit={async (event) => {
+                            event.preventDefault()
+                            setPeriodError('')
+                            try {
+                                await axios.patch(`/api/investec/transactions/${transaction.id}`, {
+                                    budget_period_override: periodOverride || null,
+                                    note: note || null,
+                                })
+                                if (createRule) {
+                                    await axios.post(`/api/investec/transactions/${transaction.id}/create-rule`)
+                                }
+                                await onTransactionUpdated?.()
+                            } catch (err) {
+                                setPeriodError(err.response?.data?.detail || 'Failed to save period override')
+                            }
+                        }}
+                    >
+                        <p className={paperEyebrow}>Budget period</p>
+                        <label className="sr-only" htmlFor="txn-period-override">Budget period override</label>
+                        <input
+                            id="txn-period-override"
+                            type="month"
+                            value={periodOverride}
+                            onChange={(e) => setPeriodOverride(e.target.value)}
+                            className="w-full rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm"
+                        />
+                        <label className="block text-xs text-[var(--paper-muted)]" htmlFor="txn-note">Note</label>
+                        <input
+                            id="txn-note"
+                            type="text"
+                            value={note}
+                            onChange={(e) => setNote(e.target.value)}
+                            className="w-full rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm"
+                        />
+                        {transaction.user_corrected && transaction.category ? (
+                            <label className="flex items-center gap-2 text-sm text-[var(--paper-ink)]">
+                                <input
+                                    type="checkbox"
+                                    checked={createRule}
+                                    onChange={(e) => setCreateRule(e.target.checked)}
+                                />
+                                Create rule from this
+                            </label>
+                        ) : null}
+                        {periodError && <p className="text-sm text-[var(--paper-brick)]" role="alert">{periodError}</p>}
+                        <button type="submit" className={`${paperBtnGhost} w-full`}>
+                            Save period override
+                        </button>
+                    </form>
+
                     {canLink && (
                         <button
                             type="button"
@@ -215,12 +507,20 @@ export default function TransactionDetailsModal({
                             className={`${paperBtnGhost} w-full`}
                         >
                             <Link2 className="h-4 w-4" aria-hidden="true" />
-                            {isDebit ? 'Link credit' : 'Link to expense'}
+                            {isDebit ? 'Link credit' : passThrough ? 'Mark as pass-through funding' : 'Link to expense'}
                         </button>
                     )}
 
                     <div className={paperDivider}>
                         <DetailRow label="Category">{categoryLabel}</DetailRow>
+                        <DetailRow label="Category source">
+                            {{
+                                rule: 'Rule',
+                                ai: 'AI',
+                                user: 'Manual',
+                                pending: 'Pending',
+                            }[transaction.category_source] || '—'}
+                        </DetailRow>
                         <DetailRow label="Date">
                             {formatDateSafe(transaction.transaction_date, {
                                 day: 'numeric',

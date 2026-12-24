@@ -59,7 +59,7 @@ https://<your-domain>/api/external/manual-accounts
 GET /api/external/manual-accounts
 ```
 
-Returns every manual bank account you own, newest-created included. Works with the read-only key.
+Returns active manual bank accounts by default. Pass `include_archived=true` to include archived GoalSaves. Works with the read-only key.
 
 ```json
 {
@@ -141,9 +141,18 @@ Notes:
 - **Balance only.** The account's `name` and `is_emergency_savings` flag are not editable through this API — extra fields in the body are ignored. Manage those in the web UI.
 - **Replace, not increment.** Send the full new balance; there is no delta/adjustment endpoint.
 
+### Archive and unarchive
+
+```
+POST /api/external/manual-accounts/{account_id}/archive
+POST /api/external/manual-accounts/{account_id}/unarchive
+```
+
+Requires the **full-access** key. Archive hides the account from default listings while keeping the row and any GoalSave funding history. A non-zero balance is rejected unless `force=true` or `zero_balance=true`.
+
 ### No delete endpoint
 
-There is deliberately no `DELETE /api/external/manual-accounts/{account_id}`. External tools can create accounts and keep balances current, but removing an account stays a manual action in the web UI so a buggy bot cannot wipe your tracked accounts.
+There is deliberately no `DELETE /api/external/manual-accounts/{account_id}`. External tools can create accounts, keep balances current, and archive closed GoalSaves, but hard deletion stays a manual action in the web UI so a buggy bot cannot wipe your tracked accounts.
 
 ---
 

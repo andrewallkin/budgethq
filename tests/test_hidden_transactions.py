@@ -55,6 +55,17 @@ def test_query_builder_include_hidden_and_status():
     assert "hidden" not in sql
 
 
+def test_query_builder_hidden_only():
+    q = transaction_query.build_transactions_query(_real_query_db(), 1, hidden_only=True)
+    from sqlalchemy.dialects import postgresql
+    sql = str(q.statement.whereclause.compile(
+        dialect=postgresql.dialect(),
+        compile_kwargs={"literal_binds": True},
+    ))
+    assert "hidden" in sql
+    assert "true" in sql.lower() or "1" in sql
+
+
 def test_set_transaction_category_validates():
     db, txn = MagicMock(), MagicMock()
     txn.category, txn.user_corrected = None, False
