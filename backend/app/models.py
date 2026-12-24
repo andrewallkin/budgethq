@@ -58,6 +58,9 @@ class User(Base):
     daily_portfolio_summaries = relationship("DailyPortfolioSummary", back_populates="owner")
     monthly_portfolio_summaries = relationship("MonthlyPortfolioSummary", back_populates="owner")
     user_sheets = relationship("UserSheet", back_populates="owner", cascade="all, delete-orphan")
+    external_investment_idempotency = relationship(
+        "ExternalInvestmentIdempotency", back_populates="owner", cascade="all, delete-orphan"
+    )
     monthly_payslips = relationship("MonthlyPayslip", back_populates="owner", cascade="all, delete-orphan")
 
     # Investec integration relationships
@@ -890,6 +893,23 @@ class SygniaContribution(Base):
     updated_at = Column(DateTime, default=get_sast_now, onupdate=get_sast_now)
 
     account = relationship("SygniaAccount", back_populates="contributions")
+
+
+class ExternalInvestmentIdempotency(Base):
+    """Replay cache for external Sheets investment trade creates."""
+    __tablename__ = "external_investment_idempotency"
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name="uq_external_investment_idempotency_user_key"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    idempotency_key = Column(String, nullable=False)
+    request_hash = Column(String, nullable=False)
+    response_json = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=False)
+    created_at = Column(DateTime, default=get_sast_now)
+
+    owner = relationship("User", back_populates="external_investment_idempotency")
 
 
 class McpOAuthClient(Base):

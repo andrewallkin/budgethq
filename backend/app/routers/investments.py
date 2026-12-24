@@ -37,6 +37,7 @@ class InvestmentCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     currency_code: str | None = Field(default=None, max_length=3)
     target_allocation_enabled: bool | None = Field(default=None)
+    sheet_name: str | None = Field(default=None, max_length=90)
 
 
 class InvestmentUpdateRequest(BaseModel):
@@ -303,7 +304,10 @@ async def create_investment(
     db.add(portfolio)
     db.flush()
 
-    sheet_name = models.UserSheet.generate_sheet_name(current_user.id, slug).strip()
+    requested_sheet = (request.sheet_name or "").strip()
+    sheet_name = requested_sheet or models.UserSheet.generate_sheet_name(current_user.id, slug).strip()
+    if not sheet_name:
+        raise HTTPException(status_code=400, detail="sheet_name cannot be empty")
     existing_sheet = db.query(models.UserSheet).filter(models.UserSheet.sheet_name == sheet_name).first()
     if existing_sheet:
         raise HTTPException(status_code=400, detail="Sheet tab name already exists")

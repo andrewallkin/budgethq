@@ -44,6 +44,7 @@ def _build_external_investments_response(db, current_user, summary: dict) -> dic
         currency = portfolio["currency_code"] or "ZAR"
         total_base, _ = aggregate_portfolios_base([(native_value, currency)], fx)
         accounts.append({
+            "id": portfolio.get("id"),
             "name": portfolio["name"],
             "slug": portfolio["slug"],
             "currency": currency,
@@ -78,6 +79,8 @@ def _build_external_investments_response(db, current_user, summary: dict) -> dic
 
 @router.get("/investments/summary")
 async def get_external_investments_summary(
+    portfolio_id: Optional[int] = Query(default=None),
+    slug: Optional[str] = Query(default=None),
     current_user: models.User = Depends(auth.get_user_from_external_api_key),
     db: Session = Depends(database.get_db),
 ):
@@ -88,7 +91,18 @@ async def get_external_investments_summary(
     """
     ensure_default_tfsa_portfolio(db, current_user.id)
     summary = build_investments_summary(db, current_user)
-    return _build_external_investments_response(db, current_user, summary)
+    payload = _build_external_investments_response(db, current_user, summary)
+    if portfolio_id is not None:
+        payload["accounts"] = [
+            a for a in payload["accounts"]
+            if a.get("id") == portfolio_id and a.get("source") == SHEETS_SOURCE
+        ]
+    elif slug:
+        payload["accounts"] = [a for a in payload["accounts"] if a.get("slug") == slug]
+    if portfolio_id is not None or slug:
+        value_bases = [a["value_base"] for a in payload["accounts"] if a.get("value_base") is not None]
+        payload["total_value_base"] = round(sum(value_bases), 2) if value_bases else 0.0
+    return payload
 
 
 @router.get("/investments/composition")
@@ -97,6 +111,8 @@ async def get_external_investments_composition(
         default=None,
         description="ISO datetime for cashflow deltas (e.g. last 08:00 note). Defaults to previous daily EOD.",
     ),
+    portfolio_id: Optional[int] = Query(default=None),
+    slug: Optional[str] = Query(default=None),
     current_user: models.User = Depends(auth.get_user_from_external_api_key),
     db: Session = Depends(database.get_db),
 ):
@@ -105,7 +121,13 @@ async def get_external_investments_composition(
 
     Authenticate with: Authorization: Bearer bhq_...
     """
-    return build_external_composition(db, current_user, since_param=since)
+    return build_external_composition(
+        db,
+        current_user,
+        since_param=since,
+        portfolio_id=portfolio_id,
+        slug=slug,
+    )
 
 
 @router.get("/investments/docs", response_class=PlainTextResponse)

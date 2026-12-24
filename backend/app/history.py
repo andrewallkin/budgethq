@@ -922,7 +922,11 @@ def _get_from_monthly_summary(
     return points
 
 
-def get_holding_attribution(db: Session, user_id: int) -> List[Dict]:
+def get_holding_attribution(
+    db: Session,
+    user_id: int,
+    portfolio_id: Optional[int] = None,
+) -> List[Dict]:
     """
     Get per-holding gain/loss attribution for the current portfolio state.
     Returns breakdown of which holdings are driving gains/losses.
@@ -931,10 +935,13 @@ def get_holding_attribution(db: Session, user_id: int) -> List[Dict]:
     result = []
     
     # ETF holdings
-    etf_holdings = db.query(models.ETFHolding).filter(
+    query = db.query(models.ETFHolding).filter(
         models.ETFHolding.user_id == user_id,
         models.ETFHolding.shares > 0  # Only include holdings with actual shares
-    ).all()
+    )
+    if portfolio_id is not None:
+        query = query.filter(models.ETFHolding.portfolio_id == portfolio_id)
+    etf_holdings = query.all()
     
     for h in etf_holdings:
         value = (h.shares or 0) * (h.current_price or 0)
@@ -961,12 +968,21 @@ def get_holding_attribution(db: Session, user_id: int) -> List[Dict]:
     return result
 
 
-def get_growth_breakdown(db: Session, user_id: int) -> Dict:
+def get_growth_breakdown(
+    db: Session,
+    user_id: int,
+    portfolio_id: Optional[int] = None,
+) -> Dict:
     """
     Get breakdown of contributions vs growth for the current portfolio.
     """
-    total_value, _ = calculate_portfolio_value(db, user_id)
-    total_contributions = calculate_total_contributions(db, user_id)
+    total_value, _ = calculate_portfolio_value(db, user_id, portfolio_id=portfolio_id)
+    if portfolio_id is not None:
+        total_contributions = snapshot_contributions_for_portfolio(
+            db, user_id, portfolio_id, get_sast_now().date()
+        )
+    else:
+        total_contributions = calculate_total_contributions(db, user_id)
     total_growth = total_value - total_contributions
     growth_percentage = (total_growth / total_contributions * 100) if total_contributions > 0 else 0
     

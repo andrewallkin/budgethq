@@ -244,7 +244,10 @@ def _build_holdings(
             unrealized_gain = round(native_value - holding.cost_basis, 2)
 
         entry = {
+            "id": holding.id,
+            "holding_id": holding.id,
             "ticker": holding.jse_ticker,
+            "jse_ticker": holding.jse_ticker,
             "name": holding.etf_name,
             "instrument_type": holding.instrument_type or "etf",
             "region": holding.region,
@@ -297,6 +300,7 @@ def _build_sheets_account(
     )
 
     account = {
+        "id": portfolio.id,
         "name": portfolio.name,
         "slug": portfolio.slug,
         "currency": currency,
@@ -351,6 +355,7 @@ def _build_sygnia_playwright_account(
     as_of = account.as_of_date.isoformat() if account.as_of_date else None
     product_type = account.product_type
     return {
+        "id": account.id,
         "name": account.name,
         "slug": playwright_account_slug(SYGNIA_PLAYWRIGHT_SOURCE_ID, account.account_code),
         "currency": "ZAR",
@@ -388,6 +393,7 @@ def _sygnia_playwright_summary(db: Session, account: models.SygniaAccount) -> di
     native_value = _latest_portfolio_value(db, account.id, account.as_of_date)
     product_type = account.product_type
     return {
+        "id": account.id,
         "name": account.name,
         "slug": playwright_account_slug(SYGNIA_PLAYWRIGHT_SOURCE_ID, account.account_code),
         "currency": "ZAR",
@@ -419,6 +425,8 @@ def build_external_composition(
     db: Session,
     user: models.User,
     since_param: Optional[str] = None,
+    portfolio_id: Optional[int] = None,
+    slug: Optional[str] = None,
 ) -> dict:
     ensure_default_tfsa_portfolio(db, user.id)
     since_anchor, since_source = resolve_since_anchor(db, user.id, since_param)
@@ -441,12 +449,19 @@ def build_external_composition(
     if not isinstance(portfolios, list):
         portfolios = []
 
+    if portfolio_id is not None:
+        portfolios = [p for p in portfolios if p.id == portfolio_id]
+    elif slug:
+        portfolios = [p for p in portfolios if p.slug == slug]
+
     accounts = [_build_sheets_account(db, user, portfolio, fx, since_anchor) for portfolio in portfolios]
 
-    for source_id, account in load_playwright_accounts(db, user.id, with_children=True):
-        payload = _build_playwright_account(db, source_id, account, since_anchor)
-        if payload is not None:
-            accounts.append(payload)
+    include_playwright = portfolio_id is None and not slug
+    if include_playwright:
+        for source_id, account in load_playwright_accounts(db, user.id, with_children=True):
+            payload = _build_playwright_account(db, source_id, account, since_anchor)
+            if payload is not None:
+                accounts.append(payload)
 
     as_of_values = [account["as_of"] for account in accounts if account.get("as_of")]
     response_as_of = max(as_of_values) if as_of_values else None
