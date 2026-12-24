@@ -17,6 +17,9 @@ def _rule(pattern, category="refund", transaction_type=None):
     r.pattern = pattern
     r.category = category
     r.transaction_type = transaction_type
+    r.account_id = None
+    r.amount_min = None
+    r.amount_max = None
     return r
 
 

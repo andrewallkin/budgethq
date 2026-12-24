@@ -494,7 +494,11 @@ def _ingest_posted_transactions(db: Session, user, account, api_transactions, va
 
         new_count += 1
         rule = rule_matching.get_matching_rule(
-            new_txn.description, new_txn.transaction_type, valid_rules
+            new_txn.description,
+            new_txn.transaction_type,
+            valid_rules,
+            amount=new_txn.amount,
+            account_id=new_txn.account_id,
         )
         if rule is not None:
             new_txn.category = rule.category

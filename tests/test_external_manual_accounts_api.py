@@ -38,6 +38,8 @@ def _account(id=1, name="Savings", balance=500.5, emergency=True,
     acct.name = name
     acct.balance = balance
     acct.is_emergency_savings = emergency
+    acct.is_archived = False
+    acct.archived_at = None
     acct.created_at = created
     acct.updated_at = updated
     return acct

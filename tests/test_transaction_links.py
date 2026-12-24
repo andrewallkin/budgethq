@@ -63,8 +63,16 @@ class TestCreateTransactionLinkDuplicate:
 
         from app.transaction_links import create_transaction_link
 
-        debit = MagicMock(id=88, amount=-655.0, transaction_type="DEBIT")
-        credit = MagicMock(id=9, amount=492.90, transaction_type="CREDIT", category="reimbursements")
+        debit = MagicMock(id=88, amount=-655.0, transaction_type="DEBIT", account_id=1)
+        credit = MagicMock(
+            id=9,
+            amount=492.90,
+            transaction_type="CREDIT",
+            category="reimbursements",
+            description="Discovery Health Payment",
+            account_id=None,
+            transaction_date=None,
+        )
         existing_link = MagicMock(id=42, debit_transaction_id=88, credit_transaction_id=9)
         db = MagicMock()
 
@@ -93,8 +101,16 @@ class TestCreateTransactionLinkDuplicate:
 
         from app.transaction_links import create_transaction_link
 
-        debit = MagicMock(id=88, amount=-655.0, transaction_type="DEBIT")
-        credit = MagicMock(id=9, amount=492.90, transaction_type="CREDIT", category="reimbursements")
+        debit = MagicMock(id=88, amount=-655.0, transaction_type="DEBIT", account_id=1)
+        credit = MagicMock(
+            id=9,
+            amount=492.90,
+            transaction_type="CREDIT",
+            category="reimbursements",
+            description="Discovery Health Payment",
+            account_id=None,
+            transaction_date=None,
+        )
         db = MagicMock()
 
         owned_results = [debit, credit]

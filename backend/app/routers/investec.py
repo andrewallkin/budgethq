@@ -1531,12 +1531,24 @@ async def preview_apply_rules_to_all(
 
     uncategorized_count = 0
     for txn in uncategorized_txns:
-        if get_matching_rule(txn.description, txn.transaction_type, valid_rules):
+        if get_matching_rule(
+            txn.description,
+            txn.transaction_type,
+            valid_rules,
+            amount=txn.amount,
+            account_id=txn.account_id,
+        ):
             uncategorized_count += 1
 
     conflicts: List[ConflictPreviewItem] = []
     for txn in categorized_txns:
-        rule = get_matching_rule(txn.description, txn.transaction_type, valid_rules)
+        rule = get_matching_rule(
+            txn.description,
+            txn.transaction_type,
+            valid_rules,
+            amount=txn.amount,
+            account_id=txn.account_id,
+        )
         if not rule:
             continue
         proposed_category = rule.category
@@ -1631,7 +1643,13 @@ async def apply_rules_to_existing_transactions(
 
     categorized_count = 0
     for txn in uncategorized_txns:
-        rule = get_matching_rule(txn.description, txn.transaction_type, valid_rules)
+        rule = get_matching_rule(
+            txn.description,
+            txn.transaction_type,
+            valid_rules,
+            amount=txn.amount,
+            account_id=txn.account_id,
+        )
         if rule is not None:
             txn.category = rule.category
             txn.ai_category_confidence = 1.0
@@ -1648,7 +1666,13 @@ async def apply_rules_to_existing_transactions(
         ).all()
 
         for txn in conflict_txns:
-            rule = get_matching_rule(txn.description, txn.transaction_type, valid_rules)
+            rule = get_matching_rule(
+                txn.description,
+                txn.transaction_type,
+                valid_rules,
+                amount=txn.amount,
+                account_id=txn.account_id,
+            )
             if rule:
                 txn.category = rule.category
                 txn.ai_category_confidence = 1.0

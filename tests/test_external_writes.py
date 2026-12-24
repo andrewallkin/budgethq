@@ -58,9 +58,10 @@ def _ok_payload(id_):
 
 def test_patch_category_returns_payload():
     db = MagicMock()
+    db.query.return_value.filter.return_value.first.return_value = MagicMock(id=5)
     with patch("app.routers.external_budget.set_transaction_category", return_value=MagicMock(id=5)) as setter, \
          patch("app.routers.external_budget.get_links_for_transaction", return_value=[]), \
-         patch("app.routers.external_budget.transaction_payload", return_value=_ok_payload(5)):
+         patch("app.routers.external_budget.payload_for_transaction", return_value=_ok_payload(5)):
         client = _client(db)
         response = client.patch("/api/external/transactions/5/category", json={"category": "groceries"})
     assert response.status_code == 200
@@ -129,9 +130,10 @@ def test_batch_route_reachable_with_empty_body():
 def test_patch_hidden_roundtrip():
     db = MagicMock()
     txn = MagicMock(id=7, hidden=True)
+    db.query.return_value.filter.return_value.first.return_value = txn
     with patch("app.routers.external_budget.set_transaction_hidden", return_value=txn), \
          patch("app.routers.external_budget.get_links_for_transaction", return_value=[]), \
-         patch("app.routers.external_budget.transaction_payload", return_value={"id": 7, "hidden": True}):
+         patch("app.routers.external_budget.payload_for_transaction", return_value={"id": 7, "hidden": True}):
         client = _client(db)
         response = client.patch("/api/external/transactions/7/hidden", json={"hidden": True})
     assert response.status_code == 200
@@ -145,6 +147,7 @@ class TestExternalTransactionLinks:
         class _Link:
             id, debit_transaction_id, credit_transaction_id, amount = 42, 88, 9, 151.20
             transaction_date = None
+            link_type = "offset"
 
         created = _Link()
         with patch("app.routers.external_budget.create_transaction_link", return_value=created):
