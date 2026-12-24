@@ -9,7 +9,12 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from . import models
-from .investec_transaction_identity import assign_occurrences
+from .investec_transaction_identity import (
+    assign_occurrences,
+    match_existing_transaction,
+    next_occurrence_index,
+    occurrence_uuid,
+)
 from .transaction_categories import is_valid_category
 from .utils import get_sast_now
 
@@ -20,14 +25,54 @@ def pending_key_for(assigned: dict) -> str:
     return assigned["investec_uuid"]
 
 
+def _refresh_pending_row(existing, api_txn, annotation, now) -> None:
+    existing.description = api_txn.get("description", "")
+    existing.amount = api_txn.get("amount", 0.0)
+    existing.transaction_type = api_txn.get("type")
+    existing.transaction_category = api_txn.get("transactionType")
+    existing.transaction_date = _parse_date(api_txn.get("transactionDate"))
+    existing.posting_date = _parse_date(api_txn.get("postingDate"))
+    existing.value_date = _parse_date(api_txn.get("valueDate"))
+    existing.card_number = api_txn.get("cardNumber")
+    existing.running_balance = api_txn.get("runningBalance")
+    existing.synced_at = now
+    if annotation.category:
+        existing.category = annotation.category
+        existing.category_source = "pending"
+        existing.user_corrected = True
+    existing.funded_by_manual_account_id = annotation.funded_by_manual_account_id
+    existing.funded_amount = annotation.funded_amount
+    existing.note = annotation.note
+
+
 def upsert_pending_rows(db: Session, user, account, api_transactions) -> int:
     pending = [txn for txn in api_transactions if (txn.get("status") or "").upper() == "PENDING"]
     seen_keys = set()
     created = 0
     now = get_sast_now()
+    existing_rows = (
+        db.query(models.BankTransaction)
+        .filter(
+            models.BankTransaction.user_id == user.id,
+            models.BankTransaction.account_id == account.id,
+            models.BankTransaction.investec_uuid.like("pending:%"),
+        )
+        .all()
+    )
+    claimed_ids: set[int] = set()
     for assigned in assign_occurrences(pending):
         api_txn = assigned["api_txn"]
-        key = pending_key_for(assigned)
+        existing = match_existing_transaction(
+            assigned, existing_rows, claimed_ids, account.investec_account_id
+        )
+        if existing:
+            claimed_ids.add(existing.id)
+            key = existing.investec_uuid.removeprefix("pending:")
+        else:
+            occurrence_index = next_occurrence_index(
+                existing_rows, assigned["fingerprint"], account.investec_account_id
+            )
+            key = occurrence_uuid(api_txn, occurrence_index)
         seen_keys.add(key)
         annotation = (
             db.query(models.PendingTransactionAnnotation)
@@ -53,44 +98,40 @@ def upsert_pending_rows(db: Session, user, account, api_transactions) -> int:
             if annotation.status == "expired":
                 annotation.status = "pending"
 
-        existing = (
-            db.query(models.BankTransaction)
-            .filter(models.BankTransaction.investec_uuid == f"pending:{key}")
-            .first()
-        )
+        if annotation.status == "dismissed":
+            if existing is not None:
+                db.delete(existing)
+                existing_rows = [row for row in existing_rows if row is not existing]
+            continue
+
         if existing is None:
-            db.add(
-                models.BankTransaction(
-                    user_id=user.id,
-                    account_id=account.id,
-                    investec_uuid=f"pending:{key}",
-                    occurrence_index=assigned["occurrence_index"],
-                    transaction_type=api_txn.get("type"),
-                    transaction_category=api_txn.get("transactionType"),
-                    status="PENDING",
-                    description=api_txn.get("description", ""),
-                    amount=api_txn.get("amount", 0.0),
-                    transaction_date=_parse_date(api_txn.get("transactionDate")),
-                    posting_date=_parse_date(api_txn.get("postingDate")),
-                    value_date=_parse_date(api_txn.get("valueDate")),
-                    card_number=api_txn.get("cardNumber"),
-                    running_balance=api_txn.get("runningBalance"),
-                    category=annotation.category,
-                    category_source="pending" if annotation.category else None,
-                    user_corrected=bool(annotation.category),
-                    funded_by_manual_account_id=annotation.funded_by_manual_account_id,
-                    funded_amount=annotation.funded_amount,
-                    note=annotation.note,
-                    synced_at=now,
-                )
+            new_row = models.BankTransaction(
+                user_id=user.id,
+                account_id=account.id,
+                investec_uuid=f"pending:{key}",
+                occurrence_index=occurrence_index,
+                transaction_type=api_txn.get("type"),
+                transaction_category=api_txn.get("transactionType"),
+                status="PENDING",
+                description=api_txn.get("description", ""),
+                amount=api_txn.get("amount", 0.0),
+                transaction_date=_parse_date(api_txn.get("transactionDate")),
+                posting_date=_parse_date(api_txn.get("postingDate")),
+                value_date=_parse_date(api_txn.get("valueDate")),
+                card_number=api_txn.get("cardNumber"),
+                running_balance=api_txn.get("runningBalance"),
+                category=annotation.category,
+                category_source="pending" if annotation.category else None,
+                user_corrected=bool(annotation.category),
+                funded_by_manual_account_id=annotation.funded_by_manual_account_id,
+                funded_amount=annotation.funded_amount,
+                note=annotation.note,
+                synced_at=now,
             )
-        elif annotation.category:
-            existing.category = annotation.category
-            existing.category_source = "pending"
-            existing.user_corrected = True
-            existing.funded_by_manual_account_id = annotation.funded_by_manual_account_id
-            existing.funded_amount = annotation.funded_amount
-            existing.note = annotation.note
+            db.add(new_row)
+            existing_rows.append(new_row)
+        else:
+            _refresh_pending_row(existing, api_txn, annotation, now)
 
     _expire_missing_or_stale(db, user, account, seen_keys)
     return created
@@ -150,7 +191,21 @@ def update_pending_annotation(db: Session, user_id: int, pending_key: str, paylo
             raise HTTPException(status_code=400, detail="Invalid category")
         annotation.category = category or None
     if "funded_by_manual_account_id" in payload:
-        annotation.funded_by_manual_account_id = payload.get("funded_by_manual_account_id")
+        funded_id = payload.get("funded_by_manual_account_id")
+        if funded_id:
+            account = (
+                db.query(models.ManualBankAccount)
+                .filter(
+                    models.ManualBankAccount.id == funded_id,
+                    models.ManualBankAccount.user_id == user_id,
+                )
+                .first()
+            )
+            if not account:
+                raise HTTPException(status_code=404, detail="Manual account not found")
+            if getattr(account, "is_archived", False):
+                raise HTTPException(status_code=400, detail="Archived manual accounts cannot fund transactions")
+        annotation.funded_by_manual_account_id = funded_id
     if "funded_amount" in payload:
         annotation.funded_amount = payload.get("funded_amount")
     if "note" in payload:
@@ -183,8 +238,11 @@ def dismiss_pending(db: Session, user_id: int, pending_key: str) -> dict:
     annotation = _get_annotation(db, user_id, pending_key)
     annotation.status = "dismissed"
     annotation.dismissed_at = get_sast_now()
+    pending_row = _pending_row_for(db, pending_key)
+    if pending_row is not None:
+        db.delete(pending_row)
     db.commit()
-    return _serialize_annotation(annotation, _pending_row_for(db, pending_key))
+    return _serialize_annotation(annotation, None)
 
 
 def restore_pending(db: Session, user_id: int, pending_key: str) -> dict:
@@ -212,6 +270,9 @@ def _expire_missing_or_stale(db: Session, user, account, seen_keys: set[str]) ->
         missing = annotation.pending_key not in seen_keys
         if stale or missing:
             annotation.status = "expired"
+            pending_row = _pending_row_for(db, annotation.pending_key)
+            if pending_row is not None:
+                db.delete(pending_row)
 
 
 def _best_pending_match(posted_txn, annotations, db):

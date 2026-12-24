@@ -290,12 +290,14 @@ def build_safe_to_spend(db: Session, user_id: int, transactions, pending_transac
             continue
         pending_spend += max(0.0, abs(txn.amount or 0.0) - goalsave_funded_amount(txn))
     upcoming = max(0.0, float(fixed.get("budgeted") or 0.0) - float(fixed.get("spent") or 0.0))
+    safe_to_spend = 0.0 if summary is None else disposable_budget - posted_spend - pending_spend
     return {
         "disposable_budget": disposable_budget,
         "posted_disposable_spend": posted_spend,
         "pending_disposable_spend": pending_spend,
         "upcoming_committed_unpaid": upcoming,
-        "safe_to_spend": disposable_budget - posted_spend - pending_spend,
+        "safe_to_spend": safe_to_spend,
+        "budget_available": summary is not None,
     }
 
 

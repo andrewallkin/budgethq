@@ -268,11 +268,30 @@ export default function BudgetAnalysis() {
                 axios.get(`/api/budget/period?year=${year}&month=${month}`),
             ])
             const { from_date: fromDate, to_date: toDate } = periodResponse.data
-            const txns = await axios.get(`/api/investec/transactions?from_date=${fromDate}&to_date=${toDate}&limit=500&period_key=${selectedMonth}`)
+            const pageSize = 500
+            let offset = 0
+            let periodCount = null
+            const collected = []
+            while (true) {
+                const txns = await axios.get('/api/investec/transactions', {
+                    params: {
+                        from_date: fromDate,
+                        to_date: toDate,
+                        limit: pageSize,
+                        offset,
+                        period_key: selectedMonth,
+                    },
+                })
+                const page = Array.isArray(txns.data) ? txns.data : txns.data?.transactions || []
+                collected.push(...page)
+                periodCount = txns.data?.count ?? collected.length
+                offset += page.length
+                if (page.length < pageSize || offset >= periodCount) break
+            }
             setBudget(budgetResponse.data)
             setPeriodRange({ from_date: fromDate, to_date: toDate })
             setCustomDates(Boolean(periodResponse.data?.custom))
-            setTransactions(Array.isArray(txns.data) ? txns.data : txns.data?.transactions || [])
+            setTransactions(collected)
             try {
                 const safeResponse = await axios.get('/api/budget/safe-to-spend')
                 setSafeToSpend(safeResponse.data)

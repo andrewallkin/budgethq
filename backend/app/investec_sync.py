@@ -10,7 +10,13 @@ from . import models
 from . import rule_matching
 from .database import SessionLocal
 from .investec_service import InvestecService
-from .investec_transaction_identity import assign_occurrences, legacy_transaction_uuid
+from .investec_transaction_identity import (
+    assign_occurrences,
+    legacy_transaction_uuid,
+    match_existing_transaction,
+    next_occurrence_index,
+    occurrence_uuid,
+)
 from .pending_transactions import apply_pending_annotations_to_posted, upsert_pending_rows
 from .transaction_categorizer import TransactionCategorizer
 from .utils import decrypt_api_key, get_sast_now
@@ -134,27 +140,88 @@ def _sync_user_accounts(db: Session, user: models.User):
 
 
 _SYNC_LOCKS = {}
-_SYNC_LAST_RUN = {}
+_LOCK_CONNECTIONS = {}
+_SYNC_LOCK_NAMESPACE = 87421001
+
+
+def _try_user_sync_lock(db: Session, user_id: int) -> bool:
+    from sqlalchemy import text
+
+    conn = None
+    try:
+        # Hold a dedicated connection so the session-level lock survives commits.
+        conn = db.get_bind().connect()
+        locked = conn.execute(
+            text("SELECT pg_try_advisory_lock(:ns, :uid)"),
+            {"ns": _SYNC_LOCK_NAMESPACE, "uid": int(user_id)},
+        ).scalar()
+        if locked:
+            _LOCK_CONNECTIONS[int(user_id)] = conn
+            return True
+        conn.close()
+        return False
+    except Exception:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        if _SYNC_LOCKS.get(user_id):
+            return False
+        _SYNC_LOCKS[user_id] = True
+        return True
+
+
+def _release_user_sync_lock(db: Session, user_id: int) -> None:
+    from sqlalchemy import text
+
+    conn = _LOCK_CONNECTIONS.pop(int(user_id), None)
+    if conn is not None:
+        try:
+            conn.execute(
+                text("SELECT pg_advisory_unlock(:ns, :uid)"),
+                {"ns": _SYNC_LOCK_NAMESPACE, "uid": int(user_id)},
+            )
+        except Exception:
+            pass
+        finally:
+            conn.close()
+        return
+    _SYNC_LOCKS[user_id] = False
+
+
+def _cooldown_retry_after(db: Session, user_id: int) -> int | None:
+    latest = (
+        db.query(models.InvestecAccount.last_synced)
+        .filter(
+            models.InvestecAccount.user_id == user_id,
+            models.InvestecAccount.last_synced.isnot(None),
+        )
+        .order_by(models.InvestecAccount.last_synced.desc())
+        .first()
+    )
+    if not latest or not latest[0]:
+        return None
+    elapsed = (get_sast_now() - latest[0]).total_seconds()
+    if elapsed < 60:
+        return int(60 - elapsed) + 1
+    return None
 
 
 def sync_user_transactions_now(db: Session, user_id: int, account_ids=None, include_balances: bool = True) -> dict:
     """On-demand sync for one user, with a 60s cooldown and single-flight lock."""
     from fastapi import HTTPException
-    import time
 
-    now = time.time()
-    last = _SYNC_LAST_RUN.get(user_id)
-    if last and now - last < 60:
-        retry_after = int(60 - (now - last)) + 1
+    retry_after = _cooldown_retry_after(db, user_id)
+    if retry_after:
         raise HTTPException(
             status_code=429,
             detail="Sync cooldown active",
             headers={"Retry-After": str(retry_after)},
         )
-    if _SYNC_LOCKS.get(user_id):
+    if not _try_user_sync_lock(db, user_id):
         raise HTTPException(status_code=429, detail="A sync is already running", headers={"Retry-After": "5"})
 
-    _SYNC_LOCKS[user_id] = True
     try:
         user = db.query(models.User).filter(models.User.id == user_id).first()
         if include_balances and user:
@@ -179,10 +246,9 @@ def sync_user_transactions_now(db: Session, user_id: int, account_ids=None, incl
                     "balance_updated_at": account.balance_updated_at.isoformat() if account.balance_updated_at else None,
                 }
             )
-        _SYNC_LAST_RUN[user_id] = time.time()
         return {"accounts": results}
     finally:
-        _SYNC_LOCKS[user_id] = False
+        _release_user_sync_lock(db, user_id)
 
 
 def sync_status_for_user(db: Session, user_id: int) -> dict:
@@ -216,6 +282,8 @@ def sync_investec_transactions(db: Session = None, user_id: int = None):
         db = SessionLocal()
         should_close_db = True
 
+    locked_users: set[int] = set()
+    skipped_users: set[int] = set()
     try:
         # Get all active Investec accounts (optionally filtered by user)
         query = db.query(models.InvestecAccount).filter(
@@ -234,6 +302,17 @@ def sync_investec_transactions(db: Session = None, user_id: int = None):
 
         for account in accounts:
             try:
+                if account.user_id in skipped_users:
+                    continue
+                if account.user_id not in locked_users:
+                    if not _try_user_sync_lock(db, account.user_id):
+                        logger.info(
+                            "Skipping scheduled sync; user sync already running",
+                            extra={"user_id": account.user_id, "job": "sync_investec_transactions"},
+                        )
+                        skipped_users.add(account.user_id)
+                        continue
+                    locked_users.add(account.user_id)
                 _sync_account_transactions(db, account)
             except Exception as e:
                 logger.exception(
@@ -254,6 +333,8 @@ def sync_investec_transactions(db: Session = None, user_id: int = None):
             extra={"job": "sync_investec_transactions"},
         )
     finally:
+        for locked_user_id in locked_users:
+            _release_user_sync_lock(db, locked_user_id)
         if should_close_db:
             db.close()
 
@@ -349,15 +430,25 @@ def sync_historical_transactions_for_user(
 
     service = InvestecService(client_id, client_secret, api_key)
 
-    # Calculate date range
-    to_date = datetime.utcnow()
-    from_date = to_date - timedelta(days=30 * months)
-
     accounts = db.query(models.InvestecAccount).filter(
         models.InvestecAccount.user_id == user.id,
         models.InvestecAccount.is_active == True
     ).all()
 
+    if not _try_user_sync_lock(db, user.id):
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=429, detail="A sync is already running", headers={"Retry-After": "5"})
+
+    try:
+        return _sync_historical_transactions_locked(db, user, months, service, accounts)
+    finally:
+        _release_user_sync_lock(db, user.id)
+
+
+def _sync_historical_transactions_locked(db, user, months, service, accounts) -> dict:
+    to_date = datetime.utcnow()
+    from_date = to_date - timedelta(days=30 * months)
     total_new = 0
     total_categorized = 0
 
@@ -424,18 +515,16 @@ def sync_historical_transactions_for_user(
     }
 
 
-def _find_existing_transaction(db: Session, user_id: int, assigned: dict):
-    native = assigned.get("native_uuid")
-    if native:
-        existing = db.query(models.BankTransaction).filter(
+def _posted_rows_for_account(db: Session, user_id: int, account_id: int):
+    return (
+        db.query(models.BankTransaction)
+        .filter(
             models.BankTransaction.user_id == user_id,
-            models.BankTransaction.investec_native_uuid == native,
-        ).first()
-        if existing:
-            return existing
-    return db.query(models.BankTransaction).filter(
-        models.BankTransaction.investec_uuid == assigned["investec_uuid"]
-    ).first()
+            models.BankTransaction.account_id == account_id,
+            models.BankTransaction.investec_uuid.notlike("pending:%"),
+        )
+        .all()
+    )
 
 
 def _backfill_identity(existing: models.BankTransaction, assigned: dict) -> None:
@@ -451,21 +540,30 @@ def _ingest_posted_transactions(db: Session, user, account, api_transactions, va
     """Insert missing posted occurrences without dropping same-day repeats."""
     new_count = 0
     categorized_count = 0
+    existing_rows = _posted_rows_for_account(db, user.id, account.id)
+    claimed_ids: set[int] = set()
 
     for assigned in assign_occurrences(api_transactions):
         api_txn = assigned["api_txn"]
-        existing = _find_existing_transaction(db, user.id, assigned)
+        existing = match_existing_transaction(
+            assigned, existing_rows, claimed_ids, account.investec_account_id
+        )
         if existing:
+            claimed_ids.add(existing.id)
             _backfill_identity(existing, assigned)
             continue
 
+        occurrence_index = next_occurrence_index(
+            existing_rows, assigned["fingerprint"], account.investec_account_id
+        )
+        investec_uuid = occurrence_uuid(api_txn, occurrence_index)
         new_txn = models.BankTransaction(
             user_id=user.id,
             account_id=account.id,
-            investec_uuid=assigned["investec_uuid"],
+            investec_uuid=investec_uuid,
             investec_native_uuid=assigned.get("native_uuid"),
             investec_posted_order=assigned.get("posted_order"),
-            occurrence_index=assigned["occurrence_index"],
+            occurrence_index=occurrence_index,
             transaction_type=api_txn.get("type"),
             transaction_category=api_txn.get("transactionType"),
             status=api_txn.get("status"),
@@ -488,10 +586,13 @@ def _ingest_posted_transactions(db: Session, user, account, api_transactions, va
             sp.rollback()
             logger.debug(
                 "Skipping duplicate transaction %s (concurrent insert)",
-                assigned["investec_uuid"],
+                investec_uuid,
             )
             continue
 
+        existing_rows.append(new_txn)
+        if getattr(new_txn, "id", None) is not None:
+            claimed_ids.add(new_txn.id)
         new_count += 1
         rule = rule_matching.get_matching_rule(
             new_txn.description,

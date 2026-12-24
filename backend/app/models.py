@@ -646,6 +646,10 @@ class BankTransaction(Base):
     # Relationships
     owner = relationship("User", back_populates="bank_transactions")
     account = relationship("InvestecAccount", back_populates="transactions")
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "investec_native_uuid", name="uq_bank_transactions_user_native_uuid"),
+    )
     debit_links = relationship(
         "TransactionLink",
         foreign_keys="TransactionLink.debit_transaction_id",

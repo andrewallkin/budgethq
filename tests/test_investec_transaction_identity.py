@@ -4,9 +4,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
+from datetime import datetime
+from types import SimpleNamespace
+
 from app.investec_transaction_identity import (
     assign_occurrences,
     legacy_transaction_uuid,
+    match_existing_transaction,
+    next_occurrence_index,
     occurrence_uuid,
 )
 
@@ -56,3 +61,35 @@ def test_credit_and_debit_same_amount_are_distinct_fingerprints():
     assert assigned[0]["fingerprint"] != assigned[1]["fingerprint"]
     assert assigned[0]["occurrence_index"] == 1
     assert assigned[1]["occurrence_index"] == 1
+
+
+def _stored(**overrides):
+    values = dict(
+        id=1,
+        transaction_date=datetime(2026, 12, 17),
+        transaction_type="DEBIT",
+        amount=200.0,
+        description="VILLAGE IDIOT",
+        running_balance=1000.0,
+        investec_uuid=legacy_transaction_uuid(_txn()),
+        investec_native_uuid=None,
+        investec_posted_order=None,
+        occurrence_index=1,
+    )
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def test_later_identical_charge_with_new_running_balance_is_not_collapsed():
+    first = _stored()
+    later = assign_occurrences([_txn(runningBalance=800.0)])[0]
+    matched = match_existing_transaction(later, [first], set(), "acc-1")
+    assert matched is None
+    assert next_occurrence_index([first], later["fingerprint"], "acc-1") == 2
+
+
+def test_resync_of_same_running_balance_matches_existing_row():
+    first = _stored()
+    again = assign_occurrences([_txn(runningBalance=1000.0)])[0]
+    matched = match_existing_transaction(again, [first], set(), "acc-1")
+    assert matched is first

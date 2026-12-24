@@ -48,6 +48,20 @@ def replace_splits(db: Session, user_id: int, transaction_id: int, splits: list[
         if not category or not is_valid_category(category):
             raise HTTPException(status_code=400, detail="Each split needs a valid category")
         total += amount
+        funded_id = item.get("funded_by_manual_account_id")
+        if funded_id:
+            account = (
+                db.query(models.ManualBankAccount)
+                .filter(
+                    models.ManualBankAccount.id == funded_id,
+                    models.ManualBankAccount.user_id == user_id,
+                )
+                .first()
+            )
+            if not account:
+                raise HTTPException(status_code=404, detail="Manual account not found")
+            if getattr(account, "is_archived", False):
+                raise HTTPException(status_code=400, detail="Archived manual accounts cannot fund transactions")
         cleaned.append(item | {"amount": amount, "category": category})
     if abs(total - abs(txn.amount or 0)) > 0.01:
         raise HTTPException(status_code=400, detail="Split amounts must sum to the transaction amount")

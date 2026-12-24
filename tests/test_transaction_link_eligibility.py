@@ -78,6 +78,26 @@ class TestEligibleSavingsFundingTransfer:
         assert credit_may_link_to_debit(credit, None)
 
 
+def test_refund_is_not_treated_as_internal_transfer_when_amount_coincides():
+    from datetime import datetime
+
+    from app.transaction_link_eligibility import is_internal_own_account_transfer
+
+    credit = MagicMock(
+        transaction_type="CREDIT",
+        category="refund",
+        description="WOOLWORTHS REFUND",
+        amount=200.0,
+        account_id=1,
+        transaction_date=datetime(2026, 12, 17),
+    )
+    db = MagicMock()
+    db.query.return_value.filter.return_value.all.return_value = [
+        MagicMock(amount=-200.0, account_id=2)
+    ]
+    assert is_internal_own_account_transfer(db, 1, credit) is False
+
+
 class TestValidateLinkableCredit:
     def test_routine_transfer_raises(self):
         credit = _Credit("VF DEC REPAYMENT EXTRA TRANSFER")

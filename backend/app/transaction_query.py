@@ -95,6 +95,23 @@ def build_transactions_query(
                 models.BankTransaction.status != "PENDING",
             )
         )
+    else:
+        active_pending_keys = [
+            f"pending:{row.pending_key}"
+            for row in db.query(models.PendingTransactionAnnotation.pending_key)
+            .filter(
+                models.PendingTransactionAnnotation.user_id == user_id,
+                models.PendingTransactionAnnotation.status == "pending",
+            )
+            .all()
+        ]
+        query = query.filter(
+            or_(
+                models.BankTransaction.status.is_(None),
+                models.BankTransaction.status != "PENDING",
+                models.BankTransaction.investec_uuid.in_(active_pending_keys or ["__none__"]),
+            )
+        )
 
     return query.order_by(models.BankTransaction.transaction_date.desc())
 

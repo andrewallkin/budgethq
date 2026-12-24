@@ -643,6 +643,9 @@ async def list_external_rules(
                 "priority": rule.priority,
                 "is_active": rule.is_active,
                 "transaction_type": rule.transaction_type,
+                "account_id": rule.account_id,
+                "amount_min": rule.amount_min,
+                "amount_max": rule.amount_max,
             }
             for rule in rules
         ]
@@ -670,11 +673,25 @@ async def create_external_rule(
         priority=int((body or {}).get("priority") or 0),
         transaction_type=(body or {}).get("transaction_type"),
         created_from_correction=bool((body or {}).get("created_from_correction")),
+        account_id=(body or {}).get("account_id"),
+        amount_min=(body or {}).get("amount_min"),
+        amount_max=(body or {}).get("amount_max"),
     )
+    from ..routers.investec import _validate_rule_account, _validate_rule_amounts
+
+    _validate_rule_account(db, current_user.id, rule.account_id)
+    _validate_rule_amounts(rule.amount_min, rule.amount_max)
     db.add(rule)
     db.commit()
     db.refresh(rule)
-    return {"id": rule.id, "pattern": rule.pattern, "category": rule.category}
+    return {
+        "id": rule.id,
+        "pattern": rule.pattern,
+        "category": rule.category,
+        "account_id": rule.account_id,
+        "amount_min": rule.amount_min,
+        "amount_max": rule.amount_max,
+    }
 
 
 @router.patch("/rules/{rule_id}")
@@ -708,8 +725,31 @@ async def patch_external_rule(
         rule.is_active = bool(payload.get("is_active"))
     if "transaction_type" in payload:
         rule.transaction_type = payload.get("transaction_type")
+    if "account_id" in payload:
+        from ..routers.investec import _validate_rule_account
+
+        _validate_rule_account(db, current_user.id, payload.get("account_id"))
+        rule.account_id = payload.get("account_id")
+    if "amount_min" in payload or "amount_max" in payload:
+        from ..routers.investec import _validate_rule_amounts
+
+        amount_min = payload.get("amount_min") if "amount_min" in payload else rule.amount_min
+        amount_max = payload.get("amount_max") if "amount_max" in payload else rule.amount_max
+        _validate_rule_amounts(amount_min, amount_max)
+        if "amount_min" in payload:
+            rule.amount_min = payload.get("amount_min")
+        if "amount_max" in payload:
+            rule.amount_max = payload.get("amount_max")
     db.commit()
-    return {"id": rule.id, "pattern": rule.pattern, "category": rule.category, "is_active": rule.is_active}
+    return {
+        "id": rule.id,
+        "pattern": rule.pattern,
+        "category": rule.category,
+        "is_active": rule.is_active,
+        "account_id": rule.account_id,
+        "amount_min": rule.amount_min,
+        "amount_max": rule.amount_max,
+    }
 
 
 @router.delete("/rules/{rule_id}")

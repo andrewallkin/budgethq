@@ -68,6 +68,8 @@ def set_transaction_funding(db, user_id: int, transaction_id: int, manual_accoun
         )
         if not account:
             raise HTTPException(status_code=404, detail="Manual account not found")
+        if getattr(account, "is_archived", False):
+            raise HTTPException(status_code=400, detail="Archived manual accounts cannot fund transactions")
         amount = abs(txn.amount or 0.0) if funded_amount is None else abs(float(funded_amount))
         if amount <= 0:
             raise HTTPException(status_code=400, detail="funded_amount must be greater than zero")

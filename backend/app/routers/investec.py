@@ -189,11 +189,35 @@ def _validate_rule_transaction_type(value: Optional[str]) -> None:
         )
 
 
+def _validate_rule_account(db: Session, user_id: int, account_id: Optional[int]) -> None:
+    if account_id is None:
+        return
+    account = (
+        db.query(models.InvestecAccount)
+        .filter(models.InvestecAccount.id == account_id, models.InvestecAccount.user_id == user_id)
+        .first()
+    )
+    if not account:
+        raise HTTPException(status_code=400, detail="account_id must be one of your Investec accounts")
+
+
+def _validate_rule_amounts(amount_min: Optional[float], amount_max: Optional[float]) -> None:
+    if amount_min is not None and amount_min < 0:
+        raise HTTPException(status_code=400, detail="amount_min cannot be negative")
+    if amount_max is not None and amount_max < 0:
+        raise HTTPException(status_code=400, detail="amount_max cannot be negative")
+    if amount_min is not None and amount_max is not None and amount_min > amount_max:
+        raise HTTPException(status_code=400, detail="amount_min cannot be greater than amount_max")
+
+
 class CategorizationRuleCreate(BaseModel):
     pattern: str
     category: str = Field(..., description="One of: salary, side_income, investment_income, reimbursements, other_income, groceries, household_home, dining_takeaways, shopping_clothing, travel_accommodation, entertainment, health_wellness, bills, subscriptions, transport, savings, loan_repayment, irregular, refund, transfers")
     priority: int = Field(default=10, ge=0, le=100)
     transaction_type: Optional[str] = Field(None, description='None = any type, or "CREDIT" / "DEBIT"')
+    account_id: Optional[int] = None
+    amount_min: Optional[float] = None
+    amount_max: Optional[float] = None
 
 
 class CategorizationRuleUpdate(BaseModel):
@@ -202,6 +226,9 @@ class CategorizationRuleUpdate(BaseModel):
     priority: Optional[int] = Field(None, ge=0, le=100)
     is_active: Optional[bool] = None
     transaction_type: Optional[str] = Field(None, description='None = any type, or "CREDIT" / "DEBIT". Explicit null clears the rule type; omitting the field leaves it untouched.')
+    account_id: Optional[int] = None
+    amount_min: Optional[float] = None
+    amount_max: Optional[float] = None
 
 
 class CategorizationRuleResponse(BaseModel):
@@ -213,6 +240,9 @@ class CategorizationRuleResponse(BaseModel):
     usage_count: int
     created_from_correction: bool
     transaction_type: Optional[str] = None
+    account_id: Optional[int] = None
+    amount_min: Optional[float] = None
+    amount_max: Optional[float] = None
 
     class Config:
         from_attributes = True
@@ -733,8 +763,17 @@ async def list_transactions(
                 db, current_user.id, period_key, include_hidden=include_hidden or hidden_only
             ),
         )
+        transactions.sort(
+            key=lambda txn: (
+                txn.transaction_date.isoformat() if txn.transaction_date else "",
+                txn.id or 0,
+            ),
+            reverse=True,
+        )
+        period_count = len(transactions)
         transactions = transactions[offset:offset + limit]
     else:
+        period_count = None
         transactions = query.limit(limit).offset(offset).all()
     hidden_count = count_hidden_transactions(
         db,
@@ -748,10 +787,13 @@ async def list_transactions(
         status=status,
     )
 
-    return {
+    payload = {
         "transactions": serialize_transactions(db, current_user.id, transactions),
         "hidden_count": hidden_count,
     }
+    if period_count is not None:
+        payload["count"] = period_count
+    return payload
 
 
 @router.get("/transactions/export/pdf")
@@ -1427,13 +1469,18 @@ async def create_rule(
     _validate_rule_transaction_type(rule.transaction_type)
     from ..rule_matching import validate_rule_pattern
     validate_rule_pattern(rule.pattern)
+    _validate_rule_account(db, current_user.id, rule.account_id)
+    _validate_rule_amounts(rule.amount_min, rule.amount_max)
 
     new_rule = models.CategorizationRule(
         user_id=current_user.id,
         pattern=rule.pattern,
         category=rule.category,
         priority=rule.priority,
-        transaction_type=rule.transaction_type
+        transaction_type=rule.transaction_type,
+        account_id=rule.account_id,
+        amount_min=rule.amount_min,
+        amount_max=rule.amount_max,
     )
 
     db.add(new_rule)
@@ -1470,6 +1517,17 @@ async def update_rule(
     if "transaction_type" in update.model_fields_set:
         _validate_rule_transaction_type(update.transaction_type)
         rule.transaction_type = update.transaction_type
+    if "account_id" in update.model_fields_set:
+        _validate_rule_account(db, current_user.id, update.account_id)
+        rule.account_id = update.account_id
+    if "amount_min" in update.model_fields_set or "amount_max" in update.model_fields_set:
+        amount_min = update.amount_min if "amount_min" in update.model_fields_set else rule.amount_min
+        amount_max = update.amount_max if "amount_max" in update.model_fields_set else rule.amount_max
+        _validate_rule_amounts(amount_min, amount_max)
+        if "amount_min" in update.model_fields_set:
+            rule.amount_min = update.amount_min
+        if "amount_max" in update.model_fields_set:
+            rule.amount_max = update.amount_max
 
     db.commit()
     db.refresh(rule)

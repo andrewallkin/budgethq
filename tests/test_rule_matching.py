@@ -50,6 +50,16 @@ def test_priority_order_first_match_wins():
     assert rule_matching.get_matching_rule("WOOLSWORTH", "DEBIT", [a, b]) is a
 
 
+def test_account_and_amount_filters_must_match():
+    rule = _rule("WOOL", "groceries")
+    rule.account_id = 3
+    rule.amount_min = 50
+    rule.amount_max = 80
+    assert rule_matching.get_matching_rule("WOOLSWORTH", "DEBIT", [rule], amount=-60, account_id=3) is rule
+    assert rule_matching.get_matching_rule("WOOLSWORTH", "DEBIT", [rule], amount=-60, account_id=4) is None
+    assert rule_matching.get_matching_rule("WOOLSWORTH", "DEBIT", [rule], amount=-20, account_id=3) is None
+
+
 def _make_client(db, user):
     app = FastAPI()
     app.include_router(investec.router)

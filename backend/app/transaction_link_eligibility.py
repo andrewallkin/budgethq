@@ -44,6 +44,10 @@ def is_internal_own_account_transfer(
         return False
     if is_routine_non_linkable_transfer_description(credit.description):
         return True
+    # Amount/date matching is only for transfer credits. Refunds and
+    # reimbursements stay linkable even if an unrelated transfer shares the amount.
+    if credit.category != "transfers":
+        return False
     if not credit.transaction_date or credit.account_id is None:
         return False
     from datetime import timedelta
@@ -155,9 +159,9 @@ def validate_linkable_credit(
     if credit.category == "transfers":
         raise HTTPException(
             status_code=400,
-            detail="Only transfer credits on your primary spending account can be linked to expenses",
+            detail="Transfer credits cannot be linked to expenses",
         )
     raise HTTPException(
         status_code=400,
-        detail="Only refund, reimbursements, eligible savings-funded transfer credits, or explicit pass-through income credits can be linked to a debit",
+        detail="Only refund, reimbursements, or explicit pass-through income credits can be linked to a debit",
     )

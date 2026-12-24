@@ -41,3 +41,14 @@ def test_safe_to_spend_subtracts_pending_disposable_and_ignores_hidden():
     assert payload["safe_to_spend"] == 12950.0
     assert payload["upcoming_committed_unpaid"] == 3000.0
     assert "available_balance" not in payload
+
+
+def test_safe_to_spend_without_budget_does_not_go_negative():
+    with patch("app.transaction_budget_summary.build_budget_comparison", return_value=None), patch(
+        "app.transaction_budget_summary._category_tiers",
+        return_value={"dining_takeaways": "disposable"},
+    ):
+        payload = build_safe_to_spend(MagicMock(), 1, [], [_Txn()], 2026, 12)
+    assert payload["budget_available"] is False
+    assert payload["pending_disposable_spend"] == 50.0
+    assert payload["safe_to_spend"] == 0.0
