@@ -55,8 +55,8 @@ class BudgetComparisonSummary:
     linked_refund_reimbursement_offset_total: float
     linked_savings_funding_total: float
     linked_pass_through_total: float
-    goal_save_funded_total: float = 0.0
     reimbursements_total: float
+    goal_save_funded_total: float = 0.0
     tiers: Optional[dict] = None
 
     @property
