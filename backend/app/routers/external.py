@@ -49,6 +49,7 @@ def _build_external_investments_response(db, current_user, summary: dict) -> dic
             "currency": currency,
             "value": round(native_value, 2),
             "value_base": round(total_base, 2) if total_base is not None else None,
+            "cash": round(float(portfolio.get("cash_balance") or 0), 2),
             "is_retirement_annuity": False,
             "source": SHEETS_SOURCE,
             "source_id": SHEETS_SOURCE_ID,

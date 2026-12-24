@@ -160,7 +160,7 @@ async def trigger_snapshot(
     """
     now = get_sast_now()
 
-    portfolio_ids = [
+    holding_portfolio_ids = [
         row[0]
         for row in db.query(models.ETFHolding.portfolio_id).filter(
             models.ETFHolding.user_id == current_user.id,
@@ -168,6 +168,15 @@ async def trigger_snapshot(
             models.ETFHolding.portfolio_id.isnot(None),
         ).distinct().all()
     ]
+    cash_portfolio_ids = [
+        row[0]
+        for row in db.query(models.InvestmentPortfolio.id).filter(
+            models.InvestmentPortfolio.user_id == current_user.id,
+            models.InvestmentPortfolio.is_active.is_(True),
+            models.InvestmentPortfolio.cash_balance > 0,
+        ).all()
+    ]
+    portfolio_ids = list({*holding_portfolio_ids, *cash_portfolio_ids})
 
     holdings_recorded = 0
     prices_recorded = 0

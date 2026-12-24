@@ -17,6 +17,12 @@ from ..etf_share_adjustment import (
     reverse_share_count_adjustment,
     scaled_cost_basis,
 )
+from ..portfolio_cash import (
+    PortfolioCashError,
+    apply_buy_cash,
+    apply_sell_cash,
+    reverse_trade_cash,
+)
 
 class ETFTransactionCreate(BaseModel):
     holding_id: int
@@ -26,6 +32,8 @@ class ETFTransactionCreate(BaseModel):
     transaction_date: Optional[str] = None  # ISO format, defaults to now
     total_cost_basis: Optional[float] = None  # Optional override for this transaction's total value
     new_shares: Optional[float] = None  # Required for ADJUST: broker-reported total share count
+    fees: Optional[float] = 0
+    proceeds_destination: Optional[str] = None  # SELL: "cash" (default) or "withdraw"
 
 class ETFTransactionResponse(BaseModel):
     id: int
@@ -75,6 +83,8 @@ async def get_etf_transactions(
             "shares": t.shares,
             "price_per_share": t.price_per_share,
             "total_value": t.total_value,
+            "fees": t.fees or 0,
+            "proceeds_destination": t.proceeds_destination,
             "transaction_date": (t.transaction_date.isoformat() + "Z") if t.transaction_date else None,
             "created_at": (t.created_at.isoformat() + "Z") if t.created_at else None
         })
@@ -156,10 +166,13 @@ async def create_etf_transaction(
         shares=transaction.shares,
         price_per_share=transaction.price_per_share,
         total_value=total_value,
+        fees=float(transaction.fees or 0),
+        proceeds_destination=transaction.proceeds_destination,
         transaction_date=trans_date
     )
 
     db.add(new_transaction)
+    db.flush()
 
     # Store original shares before transaction for comparison
     shares_before_transaction = holding.shares
@@ -169,6 +182,15 @@ async def create_etf_transaction(
         holding.shares += transaction.shares
     else:  # SELL
         holding.shares -= transaction.shares
+
+    try:
+        if transaction.transaction_type == "BUY":
+            apply_buy_cash(db, portfolio, new_transaction)
+        else:
+            apply_sell_cash(db, portfolio, new_transaction)
+    except PortfolioCashError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # Check if shares reached 0 after sell - clean up but preserve transaction history
     holding_fully_sold = False
@@ -297,6 +319,12 @@ async def delete_etf_transaction(
         raise HTTPException(status_code=404, detail="Holding not found")
 
     shares_before_delete = holding.shares or 0
+
+    try:
+        reverse_trade_cash(db, portfolio, transaction)
+    except PortfolioCashError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # Reverse the transaction effects
     if transaction.transaction_type == "ADJUST":

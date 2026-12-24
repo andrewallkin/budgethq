@@ -190,6 +190,15 @@ def calculate_portfolio_value(
         }
         total_value += value
 
+    cash_query = db.query(models.InvestmentPortfolio).filter(
+        models.InvestmentPortfolio.user_id == user_id,
+        models.InvestmentPortfolio.is_active.is_(True),
+    )
+    if portfolio_id is not None:
+        cash_query = cash_query.filter(models.InvestmentPortfolio.id == portfolio_id)
+    for portfolio in cash_query.all():
+        total_value += float(portfolio.cash_balance or 0)
+
     return total_value, holdings_breakdown
 
 
@@ -252,14 +261,22 @@ def record_hourly_snapshot(db: Session) -> dict:
         extra={"prices_recorded": STATS["prices_recorded"]},
     )
     
-    # Get all distinct user portfolios with holdings
-    portfolio_keys = db.query(
+    # Get all distinct user portfolios with holdings or cash
+    holding_keys = db.query(
         models.ETFHolding.user_id,
         models.ETFHolding.portfolio_id,
     ).filter(
         models.ETFHolding.shares > 0,
         models.ETFHolding.portfolio_id.isnot(None),
     ).distinct().all()
+    cash_keys = db.query(
+        models.InvestmentPortfolio.user_id,
+        models.InvestmentPortfolio.id,
+    ).filter(
+        models.InvestmentPortfolio.is_active.is_(True),
+        models.InvestmentPortfolio.cash_balance > 0,
+    ).all()
+    portfolio_keys = list({(user_id, portfolio_id) for user_id, portfolio_id in list(holding_keys) + list(cash_keys)})
 
     logger.info(
         "Processing snapshots",

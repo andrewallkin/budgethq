@@ -10,6 +10,13 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import auth, database, history, models
+from ..portfolio_cash import (
+    PortfolioCashError,
+    apply_buy_cash,
+    ensure_cash_for_buy,
+    holding_buy_cost,
+    reverse_holding_trade_cash,
+)
 from ..portfolio_service import resolve_user_portfolio
 from ..sheets_service import get_sheets_service
 from ..utils import get_sast_now
@@ -143,15 +150,29 @@ async def create_etf_holding(
         else:
             existing.cost_basis = 0.0
 
+        buy_cost = holding_buy_cost(existing.shares, existing.current_price, intended_cost_basis)
+        if existing.shares > 0:
+            if buy_cost <= 0:
+                db.rollback()
+                raise HTTPException(
+                    status_code=400,
+                    detail="Enter a cost basis or sync prices before adding shares.",
+                )
+            try:
+                ensure_cash_for_buy(portfolio, buy_cost)
+            except PortfolioCashError as exc:
+                db.rollback()
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         # Re-add to Google Sheet if not already there
         sheet_added = False
         if sheets_service.is_available() and not sheets_service.check_ticker_exists(holding.jse_ticker):
             sheet_added = sheets_service.add_etf_to_sheet(holding.jse_ticker, holding.etf_name)
 
-        db.commit()
-        db.refresh(existing)
+        db.flush()
 
         transaction_created = False
+        new_transaction = None
         if existing.shares > 0:
             price_per_share = 0.0
             total_tx_value = 0.0
@@ -170,12 +191,22 @@ async def create_etf_holding(
                 shares=existing.shares,
                 price_per_share=price_per_share,
                 total_value=total_tx_value,
+                fees=0,
                 transaction_date=get_sast_now(),
             )
             db.add(new_transaction)
-            db.commit()
-            db.refresh(new_transaction)
+            db.flush()
+            try:
+                apply_buy_cash(db, portfolio, new_transaction)
+            except PortfolioCashError as exc:
+                db.rollback()
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             transaction_created = True
+
+        db.commit()
+        db.refresh(existing)
+        if new_transaction is not None:
+            db.refresh(new_transaction)
             try:
                 history.record_transaction_snapshot(db, current_user.id, new_transaction.id)
             except Exception as e:
@@ -228,15 +259,27 @@ async def create_etf_holding(
     # This prevents double-counting when update_cost_basis_for_transaction adds the transaction value
     new_holding.cost_basis = 0.0
 
+    buy_cost = holding_buy_cost(new_holding.shares, new_holding.current_price, intended_cost_basis)
+    if new_holding.shares > 0:
+        if buy_cost <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Enter a cost basis or sync prices before adding shares.",
+            )
+        try:
+            ensure_cash_for_buy(portfolio, buy_cost)
+        except PortfolioCashError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     db.add(new_holding)
-    db.commit()
-    db.refresh(new_holding)
+    db.flush()
     logger.info(
         "ETF holding created",
         extra={"user_id": current_user.id, "holding_id": new_holding.id, "jse_ticker": holding.jse_ticker},
     )
     # If shares > 0, create a BUY transaction record (mandatory for audit trail)
     transaction_created = False
+    new_transaction = None
     if new_holding.shares > 0:
         # Calculate price_per_share and total_value for the transaction
         # Use intended_cost_basis if available, otherwise use current_price
@@ -262,23 +305,31 @@ async def create_etf_holding(
             shares=new_holding.shares,
             price_per_share=price_per_share,
             total_value=total_value,
+            fees=0,
             transaction_date=get_sast_now()
         )
         
         db.add(new_transaction)
-        db.commit()
-        db.refresh(new_transaction)
+        db.flush()
+        try:
+            apply_buy_cash(db, portfolio, new_transaction)
+        except PortfolioCashError as exc:
+            db.rollback()
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         transaction_created = True
-        
+
+    db.commit()
+    db.refresh(new_holding)
+    if new_transaction is not None:
+        db.refresh(new_transaction)
         # Record transaction snapshot for historical tracking
         # This will also update cost_basis via update_cost_basis_for_transaction
         # Since cost_basis starts at 0, it will be set to total_value correctly
         try:
-            snapshot_result = history.record_transaction_snapshot(db, current_user.id, new_transaction.id)
+            history.record_transaction_snapshot(db, current_user.id, new_transaction.id)
         except Exception as e:
             # Don't fail the holding creation if snapshot fails
             print(f"Warning: Failed to record transaction snapshot: {e}")
-            snapshot_result = None
         
         # Refresh holding to get updated cost_basis after transaction snapshot
         db.refresh(new_holding)
@@ -365,6 +416,13 @@ async def delete_etf_holding(
 
     jse_ticker = holding.jse_ticker
 
+    try:
+        reverse_holding_trade_cash(db, portfolio, holding_id)
+        db.flush()
+    except PortfolioCashError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     # Delete associated transactions first
     db.query(models.ETFTransaction).filter(
         models.ETFTransaction.holding_id == holding_id,
@@ -403,6 +461,7 @@ async def bulk_import_holdings(
     - If holding exists: Updates shares, target_percentage, and region
     - If holding doesn't exist: Creates new holding
     - Google Sheets: Adds ticker if not present, skips if exists
+    - Cash is unchanged: import is a holdings snapshot, same as share-count adjust
 
     Required columns: ticker (CSV header `ticker` or `jse_ticker`), etf_name, region, shares (target_percentage required when portfolio tracks allocation).
     Optional column: instrument_type (etf or stock); defaults to etf.

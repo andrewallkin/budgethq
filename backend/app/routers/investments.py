@@ -46,12 +46,17 @@ class InvestmentUpdateRequest(BaseModel):
 
 
 def _portfolio_value(db: Session, portfolio_id: int) -> float:
-    return float(
+    holdings_value = float(
         db.query(func.coalesce(func.sum(models.ETFHolding.shares * models.ETFHolding.current_price), 0))
         .filter(models.ETFHolding.portfolio_id == portfolio_id)
         .scalar()
         or 0
     )
+    portfolio = db.query(models.InvestmentPortfolio).filter(
+        models.InvestmentPortfolio.id == portfolio_id
+    ).first()
+    cash_balance = float(portfolio.cash_balance or 0) if portfolio else 0.0
+    return holdings_value + cash_balance
 
 
 def _latest_ra_value_zar(db: Session, user_id: int) -> float:
@@ -118,6 +123,7 @@ def build_investments_summary(db: Session, user: models.User) -> dict:
             "currency_code": portfolio.currency_code,
             "sheet_name": sheet.sheet_name if sheet else None,
             "total_value": value,
+            "cash_balance": float(portfolio.cash_balance or 0),
         })
 
     ra_value_zar = 0.0
@@ -204,6 +210,7 @@ async def get_investment_by_slug(
         "currency_code": portfolio.currency_code,
         "sheet_name": sheet.sheet_name if sheet else None,
         "total_value": _portfolio_value(db, portfolio.id),
+        "cash_balance": float(portfolio.cash_balance or 0),
     }
 
 
@@ -266,6 +273,7 @@ async def patch_investment(
         "currency_code": portfolio.currency_code,
         "sheet_name": sheet.sheet_name if sheet else None,
         "total_value": _portfolio_value(db, portfolio.id),
+        "cash_balance": float(portfolio.cash_balance or 0),
     }
 
 
@@ -350,6 +358,11 @@ async def delete_investment(
     ).first()
     if has_holdings:
         raise HTTPException(status_code=400, detail="Portfolio still has holdings. Remove holdings before deleting.")
+    if float(portfolio.cash_balance or 0) > 0.005:
+        raise HTTPException(
+            status_code=400,
+            detail="Portfolio still has cash. Withdraw or adjust cash to zero before deleting.",
+        )
 
     db.query(models.UserSheet).filter(
         models.UserSheet.user_id == current_user.id,

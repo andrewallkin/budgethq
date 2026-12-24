@@ -282,6 +282,8 @@ def _build_sheets_account(
     since_anchor: datetime,
 ) -> dict:
     native_value = _portfolio_value(db, portfolio.id)
+    cash_balance = float(portfolio.cash_balance or 0)
+    holdings_value = native_value - cash_balance
     currency = portfolio.currency_code or "ZAR"
     value_base = amount_in_base(native_value, currency, fx)
 
@@ -289,7 +291,7 @@ def _build_sheets_account(
         db,
         user.id,
         portfolio,
-        native_value,
+        holdings_value,
         fx,
         include_target_weights=bool(portfolio.is_default_tfsa),
     )
@@ -303,6 +305,7 @@ def _build_sheets_account(
         "composition_available": True,
         "value": _round(native_value),
         "value_base": _round(value_base),
+        "cash": _round(cash_balance),
         "as_of": as_of,
         "is_retirement_annuity": False,
         "holdings": holdings,
