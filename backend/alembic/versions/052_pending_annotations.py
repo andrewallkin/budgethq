@@ -1,6 +1,6 @@
 """pending annotations, transaction notes, and category provenance
 
-Revision ID: 052_pending_annotations_and_rule_source
+Revision ID: 052_pending_annotations
 Revises: 051_archive_and_goalsave_funding
 Create Date: 2026-12-24
 """
@@ -10,7 +10,7 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "052_pending_annotations_and_rule_source"
+revision: str = "052_pending_annotations"
 down_revision: str | None = "051_archive_and_goalsave_funding"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

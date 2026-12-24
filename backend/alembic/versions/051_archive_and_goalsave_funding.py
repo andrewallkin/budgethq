@@ -1,7 +1,7 @@
 """archive manual accounts and GoalSave funding on bank transactions
 
 Revision ID: 051_archive_and_goalsave_funding
-Revises: 050_pass_through_and_allocation_tier
+Revises: 050_pass_through_alloc
 Create Date: 2026-12-24
 """
 
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "051_archive_and_goalsave_funding"
-down_revision: str | None = "050_pass_through_and_allocation_tier"
+down_revision: str | None = "050_pass_through_alloc"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -1,7 +1,7 @@
 """add investec native uuid, posted order, and occurrence index
 
-Revision ID: 049_transaction_occurrence_identity
-Revises: 048_external_investment_idempotency
+Revision ID: 049_occurrence_identity
+Revises: 048_investment_idempotency
 Create Date: 2026-12-24
 """
 
@@ -10,8 +10,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "049_transaction_occurrence_identity"
-down_revision: str | None = "048_external_investment_idempotency"
+revision: str = "049_occurrence_identity"
+down_revision: str | None = "048_investment_idempotency"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
