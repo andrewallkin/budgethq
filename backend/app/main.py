@@ -36,6 +36,7 @@ from .routers.investments import router as investments_router
 from .routers.portfolio_cash import router as portfolio_cash_router
 from .routers.investments_v2 import router as investments_v2_router
 from .routers.external import router as external_router
+from .routers.external_investments import router as external_investments_router
 from .routers.external_budget import router as external_budget_router
 from .routers.external_manual_accounts import router as external_manual_accounts_router
 from .routers.external_investec import router as external_investec_router
@@ -155,6 +156,7 @@ app.include_router(investments_router, prefix="/api")
 app.include_router(portfolio_cash_router, prefix="/api")
 app.include_router(investments_v2_router, prefix="/api")
 app.include_router(external_router, prefix="/api")
+app.include_router(external_investments_router, prefix="/api")
 app.include_router(external_budget_router, prefix="/api")
 app.include_router(external_manual_accounts_router, prefix="/api")
 app.include_router(external_investec_router, prefix="/api")

@@ -1,8 +1,10 @@
 # External Investments API
 
-Read-only HTTP API for external tools (for example Grok routines) to fetch your BudgetHQ investment sleeves without using the web UI session.
+HTTP API for external tools (for example Grok routines) to read and manage BudgetHQ investment sleeves without using the web UI session.
 
-Both endpoints return JSON and use the same authentication. They expose **your** data only — scoped to the user who owns the API key.
+`GET /summary` and `GET /composition` cover every sleeve, including Playwright/Sygnia. The remaining routes under this prefix manage **Google Sheets accounts only** (TFSA and user-created USD/EUR/GBP sleeves). Playwright accounts stay on the Investments UI.
+
+All endpoints return JSON and use the same authentication. They expose **your** data only — scoped to the user who owns the API key.
 
 ---
 
@@ -10,7 +12,7 @@ Both endpoints return JSON and use the same authentication. They expose **your**
 
 ### Create an API key
 
-These endpoints accept either key from Settings. A read-only key is enough, because both routes are GET.
+These endpoints accept either key from Settings. A read-only key is enough for GET routes. Writes require the full-access key.
 
 1. Log in to BudgetHQ.
 2. Open **Settings**.
@@ -35,6 +37,10 @@ Authorization: Bearer bhq_YOUR_KEY_HERE
 | Status | Meaning |
 |--------|---------|
 | `401 Unauthorized` | Missing header, invalid key, or revoked key |
+| `403 Forbidden` | Write endpoint called with the read-only key |
+| `400 Bad Request` | Invalid body, not a Sheets account, insufficient cash/shares |
+| `404 Not Found` | Unknown portfolio, holding, or transaction |
+| `409 Conflict` | `Idempotency-Key` reused with a different trade body, or the same trade is still in progress |
 | `200 OK` | Success |
 
 ---
@@ -59,12 +65,39 @@ http://localhost:8000/api/external/investments
 
 ## Endpoints overview
 
-| Endpoint | Purpose |
-|----------|---------|
-| `GET /summary` | Sleeve-level totals — which bucket moved |
-| `GET /composition` | Holdings, cashflows, and FX — why it moved |
+| Endpoint | Purpose | Key |
+|----------|---------|-----|
+| `GET /summary` | Sleeve-level totals — which bucket moved | read-only |
+| `GET /composition` | Holdings, cashflows, and FX — why it moved | read-only |
+| `GET /portfolios` | List Google Sheets accounts and metadata | read-only |
+| `GET /portfolios/{portfolio}` | One Sheets account (`id` or `slug`) | read-only |
+| `POST /portfolios` | Create a Sheets account and tab | full-access |
+| `PATCH /portfolios/{portfolio}` | Rename, currency, allocation toggle | full-access |
+| `DELETE /portfolios/{portfolio}?confirm=true` | Delete an empty non-TFSA account | full-access |
+| `GET /fx-rates` | Latest FX snapshot | read-only |
+| `GET /portfolios/{portfolio}/holdings` | Holdings; `?ticker=` resolves sold positions too | read-only |
+| `POST /portfolios/{portfolio}/holdings` | Register a ticker and sheet row (`shares` must be 0) | full-access |
+| `PUT /portfolios/{portfolio}/holdings/{id}` | Update target, region, instrument | full-access |
+| `DELETE /portfolios/{portfolio}/holdings/{id}` | Remove holding | full-access |
+| `PUT /portfolios/{portfolio}/holdings/{id}/cost-basis` | Set cost basis | full-access |
+| `GET /portfolios/{portfolio}/transactions` | Trade history | read-only |
+| `POST /portfolios/{portfolio}/transactions` | Buy / sell / adjust | full-access |
+| `DELETE /portfolios/{portfolio}/transactions/{id}` | Reverse a trade | full-access |
+| `GET/POST /portfolios/{portfolio}/cash…` | Cash balance, fund, withdraw, adjust | mixed |
+| `POST /portfolios/{portfolio}/prices/sync` | Sync sheet prices into holdings | full-access |
+| `GET /prices/last-sync` | Last price sync time | read-only |
+| `GET /portfolios/{portfolio}/prices` | Sheet price table | read-only |
+| `POST /portfolios/{portfolio}/prices/add-ticker` | Add a ticker row to the sheet | full-access |
+| `GET/POST /tfsa/contributions` | TFSA FY contributions and deposits | mixed |
+| `GET /portfolios/{portfolio}/history` | Chart history | read-only |
+| `GET /portfolios/{portfolio}/performance?range=6m` | Rank holdings by price change | read-only |
+| `POST /portfolios/{portfolio}/rebalance` | What to sell/buy to hit targets | read-only |
 
-Use **summary** for a quick portfolio snapshot. Use **composition** when you need tickers, weights, contribution vs market context, or FX rates.
+`{portfolio}` is the numeric id or slug (`tfsa`, `usd-account`, …).
+
+Use **summary** for a quick portfolio snapshot. Use **composition** when you need tickers, weights, contribution vs market context, or FX rates. Use the `/portfolios` routes to trade, rebalance, and inspect one Sheets account.
+
+Tickers are Google Finance symbols stored as `jse_ticker`. The API also returns `ticker` with the same value. TFSA tickers use `JSE:…`. USD sleeves use symbols such as `NASDAQ:AAPL` or `NYSE:BRK.B`.
 
 ---
 
@@ -137,6 +170,7 @@ No query parameters.
 | `base_currency` | Reporting currency for rolled-up totals (default `ZAR`) |
 | `total_value_base` | Sum of all sleeves in `base_currency` |
 | `accounts` | One entry per sleeve |
+| `accounts[].id` | Sheets portfolio id, or Playwright account id |
 | `accounts[].name` | Display name |
 | `accounts[].slug` | Stable identifier (`tfsa`, `usd-account`, `sygnia_playwright-{account_code}`, etc.) |
 | `accounts[].currency` | Native currency of the sleeve |
@@ -256,7 +290,8 @@ Google Sheets–backed portfolios: TFSA (default) and any user-created sleeves (
 
 | Field | Description |
 |-------|-------------|
-| `ticker` | Sheet ticker (e.g. `JSE:STX40`, `NASDAQ:VTI`, `NASDAQ:NVDA`) |
+| `id` / `holding_id` | Holding id for later trade calls |
+| `ticker` / `jse_ticker` | Sheet ticker (e.g. `JSE:STX40`, `NASDAQ:VTI`, `NASDAQ:NVDA`) |
 | `name` | Instrument name |
 | `instrument_type` | `"etf"` or `"stock"` |
 | `region` | Region label from BudgetHQ |
@@ -362,18 +397,70 @@ FX, new buys, or holding price. For Playwright sleeves, use holdings and contrib
 
 ---
 
+## Google Sheets account management
+
+These routes ignore Playwright/Sygnia accounts. `{portfolio}` accepts id or slug.
+
+### Create an account
+
+```bash
+curl -s -X POST "$BASE/portfolios" \
+  -H "Authorization: Bearer bhq_YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"US Account","currency_code":"USD","sheet_name":"user_us_account"}'
+```
+
+`sheet_name` is optional. If omitted, BudgetHQ generates the tab name.
+
+### Record a broker trade
+
+Pass the broker fill price. Do not rely on the Google Sheets mark.
+
+```bash
+curl -s -X POST "$BASE/portfolios/usd-account/transactions" \
+  -H "Authorization: Bearer bhq_YOUR_KEY" \
+  -H "Idempotency-Key: ee-sell-2026-12-24-nvda" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "ticker": "NASDAQ:NVDA",
+    "transaction_type": "SELL",
+    "shares": 2,
+    "price_per_share": 120.5,
+    "fees": 1.25,
+    "total_cost_basis": 241.0,
+    "proceeds_destination": "cash"
+  }'
+```
+
+If the ticker is new, also send `etf_name` and `region`. A BUY can register the holding and sheet row, then record the trade. `POST /holdings` only registers the ticker (`shares` must be 0); record the fill with `POST /transactions`. `proceeds_destination` is `cash` (keep proceeds in the account) or `withdraw`.
+
+Repeat the same `Idempotency-Key` to replay the original response. A different body with the same key returns `409`. A retry while the first request is still running also returns `409`.
+
+Share-count corrections use `"transaction_type":"ADJUST"` and `new_shares`.
+
+### TFSA targets and rebalance
+
+Update `target_percentage` with `PUT /portfolios/tfsa/holdings/{id}`. Then:
+
+```bash
+curl -s -X POST "$BASE/portfolios/tfsa/rebalance" \
+  -H "Authorization: Bearer bhq_YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"threshold":5}'
+```
+
+The response includes suggested sell/buy amounts and share counts from current prices.
+
+---
+
 ## What is not included
 
-These endpoints are intentionally read-only and scoped:
-
-- No write operations
-- No full transaction history export
-- No hourly/daily history series
-- No pre-computed attribution or “top movers” ranking
-- No ISIN fields
-- No cash movement history export
-- No withdrawal tracking outside Sheets sleeves
-- No legacy manual RA sleeve (`RAValueHistory`). Connected Playwright RA accounts are included instead.
+- Playwright/Sygnia writes (those stay on the Investments UI)
+- CSV bulk import (use holdings + trades instead)
+- Bonds
+- Legacy manual RA sleeve (`RAValueHistory`)
+- ISIN fields
+- Settings / Google credentials management
 
 ---
 
@@ -409,8 +496,8 @@ Persist `since` from each successful note call and pass it on the next run.
 
 | Setting | Effect on API |
 |---------|----------------|
-| Full-access API key | Works on both endpoints |
-| Read-only API key | Works on both endpoints |
+| Full-access API key | Reads and writes |
+| Read-only API key | GET routes only |
 | Google Sheets + FX tab | Required for live prices and `fx.rates` on foreign sleeves |
 | Connected Playwright accounts | Each connected adapter account appears with `source: "playwright"` |
 
