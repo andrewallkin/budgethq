@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { TrendingUp, TrendingDown, ChevronDown, ChevronUp, Trash2, AlertCircle, SlidersHorizontal } from 'lucide-react'
+import { TrendingUp, TrendingDown, ChevronDown, ChevronUp, Trash2, AlertCircle, SlidersHorizontal, Banknote } from 'lucide-react'
 import axios from 'axios'
 import ConfirmModal from './ConfirmModal'
 import { formatCurrency, formatNumber, formatDateSafe } from '../utils/numberFormatting'
@@ -24,7 +24,14 @@ export default function TransactionHistory({
     portfolioId = null,
     currencyFormatOpts = { currency: 'ZAR', minimumFractionDigits: 2, maximumFractionDigits: 2 },
     transactionDeleteModalTitle = 'Delete ETF Transaction',
+    cashDeleteModalTitle = 'Delete cash movement',
 }) {
+    const cashMovementLabel = {
+        FUND: 'Cash fund',
+        WITHDRAW: 'Cash withdraw',
+        ADJUST: 'Cash adjust',
+        CONTRIBUTION: 'TFSA contribution',
+    }
     const [transactions, setTransactions] = useState([])
     const [loading, setLoading] = useState(true)
     const [expanded, setExpanded] = useState(false)
@@ -44,10 +51,35 @@ export default function TransactionHistory({
             )
             const etfTransactions = (etfRes.data || []).map((tx) => ({
                 ...tx,
-                type: 'Holding',
+                kind: 'holding',
                 name: tx.etf_name,
             }))
-            const allTransactions = etfTransactions.sort((a, b) => {
+            let cashEntries = []
+            if (portfolioId) {
+                const cashRes = await axios.get(`/api/investments/${portfolioId}/cash/movements`)
+                cashEntries = (cashRes.data || [])
+                    .filter((m) => ['FUND', 'WITHDRAW', 'ADJUST', 'CONTRIBUTION'].includes(m.movement_type))
+                    .map((m) => ({
+                        id: m.id,
+                        kind: 'cash',
+                        movement_type: m.movement_type,
+                        transaction_type: cashMovementLabel[m.movement_type] || m.movement_type,
+                        name: 'Cash',
+                        shares: null,
+                        price_per_share: null,
+                        total_value: Math.abs(m.amount),
+                        amount_signed:
+                            m.movement_type === 'WITHDRAW' || m.movement_type === 'BUY_SPEND'
+                                ? -Math.abs(m.amount)
+                                : m.movement_type === 'ADJUST'
+                                  ? m.amount
+                                  : Math.abs(m.amount),
+                        transaction_date: m.movement_date,
+                        created_at: m.created_at,
+                        deletable: ['FUND', 'WITHDRAW', 'ADJUST'].includes(m.movement_type),
+                    }))
+            }
+            const allTransactions = [...etfTransactions, ...cashEntries].sort((a, b) => {
                 const dateA = a.created_at ? new Date(a.created_at) : new Date(a.transaction_date)
                 const dateB = b.created_at ? new Date(b.created_at) : new Date(b.transaction_date)
                 return dateB - dateA
@@ -71,8 +103,14 @@ export default function TransactionHistory({
         if (!transactionToDelete) return
 
         try {
-            const endpoint = `/api/etf/transactions/${transactionToDelete.id}`
-            await axios.delete(endpoint, portfolioId ? { params: { portfolio_id: portfolioId } } : undefined)
+            if (transactionToDelete.kind === 'cash') {
+                await axios.delete(
+                    `/api/investments/${portfolioId}/cash/movements/${transactionToDelete.id}`
+                )
+            } else {
+                const endpoint = `/api/etf/transactions/${transactionToDelete.id}`
+                await axios.delete(endpoint, portfolioId ? { params: { portfolio_id: portfolioId } } : undefined)
+            }
 
             await fetchTransactions()
 
@@ -144,8 +182,13 @@ export default function TransactionHistory({
                     </thead>
                     <tbody className={paperDivider}>
                         {displayedTransactions.map((tx) => {
+                            const isCash = tx.kind === 'cash'
                             const isBuy = tx.transaction_type === 'BUY'
                             const isAdjust = tx.transaction_type === 'ADJUST'
+                            const isCashOut =
+                                isCash &&
+                                (tx.movement_type === 'WITHDRAW' ||
+                                    (tx.movement_type === 'ADJUST' && (tx.amount_signed || 0) < 0))
                             const typeTone = isAdjust
                                 ? 'text-[var(--paper-ink)]'
                                 : isBuy
@@ -153,7 +196,7 @@ export default function TransactionHistory({
                                   : 'text-[var(--paper-brick)]'
 
                             return (
-                                <tr key={`${tx.type}-${tx.id}`} className={paperTableRow}>
+                                <tr key={`${tx.kind}-${tx.id}-${tx.transaction_type}`} className={paperTableRow}>
                                     <td className="whitespace-nowrap px-2 py-2 text-[var(--paper-muted)]">
                                         {formatDateSafe(tx.transaction_date, {
                                             day: 'numeric',
@@ -163,7 +206,9 @@ export default function TransactionHistory({
                                     </td>
                                     <td className="px-2 py-2">
                                         <span className={`inline-flex items-center gap-0.5 text-xs font-medium ${typeTone}`}>
-                                            {isAdjust ? (
+                                            {isCash ? (
+                                                <Banknote className="h-3 w-3" aria-hidden="true" />
+                                            ) : isAdjust ? (
                                                 <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
                                             ) : isBuy ? (
                                                 <TrendingUp className="h-3 w-3" aria-hidden="true" />
@@ -182,17 +227,21 @@ export default function TransactionHistory({
                                         )}
                                     </td>
                                     <td className={`whitespace-nowrap px-2 py-2 text-right tabular-nums ${isAdjust ? paperMoneyTone(tx.shares) : 'text-[var(--paper-ink)]'}`}>
-                                        <BlurredValue>
-                                            {isAdjust
-                                                ? formatSignedShareDelta(tx.shares, formatNumber)
-                                                : formatNumber(tx.shares, {
-                                                      minimumFractionDigits: 0,
-                                                      maximumFractionDigits: 4,
-                                                  })}
-                                        </BlurredValue>
+                                        {isCash ? (
+                                            '—'
+                                        ) : (
+                                            <BlurredValue>
+                                                {isAdjust
+                                                    ? formatSignedShareDelta(tx.shares, formatNumber)
+                                                    : formatNumber(tx.shares, {
+                                                          minimumFractionDigits: 0,
+                                                          maximumFractionDigits: 4,
+                                                      })}
+                                            </BlurredValue>
+                                        )}
                                     </td>
                                     <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums text-[var(--paper-muted)]">
-                                        {isAdjust ? (
+                                        {isAdjust || isCash ? (
                                             '—'
                                         ) : (
                                             <BlurredValue>{formatCurrency(tx.price_per_share, currencyFormatOpts)}</BlurredValue>
@@ -200,11 +249,20 @@ export default function TransactionHistory({
                                     </td>
                                     <td
                                         className={`whitespace-nowrap px-2 py-2 text-right tabular-nums font-medium ${
-                                            isAdjust ? 'text-[var(--paper-muted)]' : paperMoneyTone(isBuy ? -1 : 1)
+                                            isAdjust
+                                                ? 'text-[var(--paper-muted)]'
+                                                : paperMoneyTone(isCash ? (isCashOut ? -1 : 1) : isBuy ? -1 : 1)
                                         }`}
                                     >
                                         {isAdjust ? (
                                             '—'
+                                        ) : isCash ? (
+                                            <>
+                                                {(tx.amount_signed || 0) < 0 ? '−' : '+'}
+                                                <BlurredValue>
+                                                    {formatCurrency(Math.abs(tx.amount_signed ?? tx.total_value), currencyFormatOpts)}
+                                                </BlurredValue>
+                                            </>
                                         ) : (
                                             <>
                                                 {isBuy ? '−' : '+'}
@@ -213,15 +271,17 @@ export default function TransactionHistory({
                                         )}
                                     </td>
                                     <td className="px-1 py-1 text-center">
-                                        <button
-                                            type="button"
-                                            onClick={() => handleDeleteClick(tx)}
-                                            className={paperIconBtnDanger}
-                                            title="Delete transaction"
-                                            aria-label="Delete transaction"
-                                        >
-                                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                                        </button>
+                                        {(!isCash || tx.deletable) && (
+                                            <button
+                                                type="button"
+                                                onClick={() => handleDeleteClick(tx)}
+                                                className={paperIconBtnDanger}
+                                                title="Delete transaction"
+                                                aria-label="Delete transaction"
+                                            >
+                                                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                                            </button>
+                                        )}
                                     </td>
                                 </tr>
                             )
@@ -259,14 +319,20 @@ export default function TransactionHistory({
                     setDeleteError('')
                 }}
                 onConfirm={handleDeleteConfirm}
-                title={transactionDeleteModalTitle}
+                title={
+                    transactionToDelete?.kind === 'cash'
+                        ? cashDeleteModalTitle
+                        : transactionDeleteModalTitle
+                }
                 message={
                     transactionToDelete
-                        ? `Are you sure you want to delete this ${
-                              transactionToDelete.transaction_type === 'ADJUST'
-                                  ? 'share adjustment'
-                                  : `${transactionToDelete.transaction_type} transaction`
-                          }?`
+                        ? transactionToDelete.kind === 'cash'
+                            ? `Are you sure you want to delete this ${transactionToDelete.transaction_type.toLowerCase()}?`
+                            : `Are you sure you want to delete this ${
+                                  transactionToDelete.transaction_type === 'ADJUST'
+                                      ? 'share adjustment'
+                                      : `${transactionToDelete.transaction_type} transaction`
+                              }?`
                         : ''
                 }
                 details={

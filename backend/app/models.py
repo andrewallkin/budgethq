@@ -48,6 +48,7 @@ class User(Base):
     investment_portfolios = relationship("InvestmentPortfolio", back_populates="owner", cascade="all, delete-orphan")
     etf_holdings = relationship("ETFHolding", back_populates="owner")
     etf_transactions = relationship("ETFTransaction", back_populates="owner")
+    portfolio_cash_movements = relationship("PortfolioCashMovement", back_populates="owner")
     bond_holdings = relationship("BondHolding", back_populates="owner")
     bond_transactions = relationship("BondTransaction", back_populates="owner")
     tfsa_historical_contributions = relationship("TFSAHistoricalContribution", back_populates="owner")
@@ -83,6 +84,7 @@ class InvestmentPortfolio(Base):
     is_active = Column(Boolean, default=True, server_default='true')
     target_allocation_enabled = Column(Boolean, default=True, server_default='true')
     currency_code = Column(String, nullable=False, default="ZAR", server_default="ZAR")
+    cash_balance = Column(Float, nullable=False, default=0.0, server_default="0")
     created_at = Column(DateTime, default=get_sast_now)
 
     __table_args__ = (
@@ -92,6 +94,7 @@ class InvestmentPortfolio(Base):
     owner = relationship("User", back_populates="investment_portfolios")
     etf_holdings = relationship("ETFHolding", back_populates="portfolio")
     etf_transactions = relationship("ETFTransaction", back_populates="portfolio")
+    cash_movements = relationship("PortfolioCashMovement", back_populates="portfolio")
     sheet_mapping = relationship("UserSheet", back_populates="portfolio", uselist=False)
     portfolio_value_snapshots = relationship("PortfolioValueHistory", back_populates="portfolio")
     daily_summaries = relationship("DailyPortfolioSummary", back_populates="portfolio")
@@ -230,6 +233,7 @@ class TFSADeposit(Base):
     financial_year_start = Column(Integer)  # e.g., 2024 for FY 2024/2025
 
     owner = relationship("User", back_populates="tfsa_deposits")
+    cash_movements = relationship("PortfolioCashMovement", back_populates="tfsa_deposit")
 
 
 class ETFHolding(Base):
@@ -268,12 +272,36 @@ class ETFTransaction(Base):
     shares = Column(Float)               # BUY/SELL: units traded. ADJUST: signed share delta
     price_per_share = Column(Float)
     total_value = Column(Float)          # BUY/SELL: cash amount. ADJUST: signed cost-basis change
+    fees = Column(Float, nullable=False, default=0.0, server_default="0")
+    proceeds_destination = Column(String, nullable=True)  # SELL: "cash" or "withdraw"
     transaction_date = Column(DateTime)
     created_at = Column(DateTime, default=get_sast_now)
 
     owner = relationship("User", back_populates="etf_transactions")
     portfolio = relationship("InvestmentPortfolio", back_populates="etf_transactions")
     holding = relationship("ETFHolding", back_populates="transactions")
+    cash_movements = relationship("PortfolioCashMovement", back_populates="etf_transaction")
+
+
+class PortfolioCashMovement(Base):
+    """Cash ledger entries for Google Sheets investment portfolios."""
+    __tablename__ = "portfolio_cash_movements"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    portfolio_id = Column(Integer, ForeignKey("investment_portfolios.id"), index=True)
+    movement_type = Column(String, nullable=False)
+    amount = Column(Float, nullable=False, default=0.0)
+    cash_balance_after = Column(Float, nullable=False, default=0.0)
+    movement_date = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=get_sast_now)
+    etf_transaction_id = Column(Integer, ForeignKey("etf_transactions.id"), nullable=True)
+    tfsa_deposit_id = Column(Integer, ForeignKey("tfsa_deposits.id"), nullable=True)
+
+    owner = relationship("User", back_populates="portfolio_cash_movements")
+    portfolio = relationship("InvestmentPortfolio", back_populates="cash_movements")
+    etf_transaction = relationship("ETFTransaction", back_populates="cash_movements")
+    tfsa_deposit = relationship("TFSADeposit", back_populates="cash_movements")
 
 
 class BondHolding(Base):

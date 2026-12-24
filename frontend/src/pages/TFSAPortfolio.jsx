@@ -77,6 +77,7 @@ function TargetActualRow({ name, target, actual, deviation, threshold }) {
 import CSVUploadModal from '../components/CSVUploadModal'
 import AddETFModal from '../components/AddETFModal'
 import BuySellModal from '../components/BuySellModal'
+import CashAccountPanel from '../components/CashAccountPanel'
 import EditHoldingModal from '../components/EditHoldingModal'
 import TransactionHistory from '../components/TransactionHistory'
 import PriceRefreshIndicator from '../components/PriceRefreshIndicator'
@@ -87,6 +88,7 @@ import HoldingDetailsModal from '../components/HoldingDetailsModal'
 import HubBackLink from '../components/HubBackLink'
 import { useAuth } from '../context/AuthContext'
 import { formatCurrency, formatNumber, formatDateSafe } from '../utils/numberFormatting'
+import { accountValueWithCash } from '../utils/portfolioCash'
 import BlurredValue from '../components/BlurredValue'
 
 
@@ -105,6 +107,7 @@ export default function TFSAPortfolio({
     const { blurSensitiveValues } = useAuth()
     const [loading, setLoading] = useState(true)
     const [holdings, setHoldings] = useState([])
+    const [cashBalance, setCashBalance] = useState(0)
     const [threshold, setThreshold] = useState(5.0)
     const [rebalanceData, setRebalanceData] = useState(null)
     const [isSaving, setIsSaving] = useState(false)
@@ -193,6 +196,7 @@ export default function TFSAPortfolio({
 
     useEffect(() => {
         fetchHoldings()
+        fetchCashBalance()
         if (isTfsa) {
             fetchContributions()
         } else {
@@ -229,6 +233,16 @@ export default function TFSAPortfolio({
 
         return () => clearTimeout(timer)
     }, [deposits, historicalContributions, loading, hasUserEditedContributions])
+
+    const fetchCashBalance = async () => {
+        if (!portfolioId) return
+        try {
+            const res = await axios.get(`/api/investments/${portfolioId}/cash`)
+            setCashBalance(Number(res.data?.cash_balance) || 0)
+        } catch (err) {
+            console.error('Failed to fetch cash balance', err)
+        }
+    }
 
     const fetchHoldings = async () => {
         try {
@@ -330,8 +344,11 @@ export default function TFSAPortfolio({
                 financial_year_start: financialYearStart,
                 current_financial_year_start: financialYearStart
             })
+            await fetchCashBalance()
+            setTransactionRefresh(prev => prev + 1)
         } catch (err) {
             console.error("Failed to save contributions", err)
+            setInlineError(err.response?.data?.detail || 'Failed to save contributions')
         } finally {
             setIsSaving(false)
         }
@@ -374,6 +391,7 @@ export default function TFSAPortfolio({
 
     const handleTransactionSuccess = () => {
         fetchHoldings()
+        fetchCashBalance()
         setTransactionRefresh(prev => prev + 1)
     }
 
@@ -617,7 +635,8 @@ export default function TFSAPortfolio({
     }
 
     // Metrics
-    const totalValue = holdings.reduce((sum, h) => sum + (h.total_value || 0), 0)
+    const holdingsValue = holdings.reduce((sum, h) => sum + (h.total_value || 0), 0)
+    const totalValue = accountValueWithCash(holdingsValue, cashBalance)
     const totalTarget = holdings.reduce((sum, h) => sum + h.target_percentage, 0)
 
     // TFSA Contribution calculations
@@ -643,7 +662,7 @@ export default function TFSAPortfolio({
 
     // Target vs Actual Bar Chart Data
     const targetVsActualData = holdings.map(h => {
-        const currentPercent = totalValue > 0 ? ((h.total_value || 0) / totalValue) * 100 : 0
+        const currentPercent = holdingsValue > 0 ? ((h.total_value || 0) / holdingsValue) * 100 : 0
         const deviation = currentPercent - h.target_percentage
         return {
             name: h.etf_name,
@@ -668,10 +687,10 @@ export default function TFSAPortfolio({
 
     const whatIfDistribution = calculateWhatIfDistribution()
 
-    const isEmpty = holdings.length === 0
+    const isEmpty = holdings.length === 0 && !(cashBalance > 0)
     const profitDelta = totalValue - totalInvested
     const hasMeaningfulProfit = profitDelta !== 0 || totalValue > 0
-    const showSummary = !isEmpty || totalInvested > 0
+    const showSummary = !isEmpty || totalInvested > 0 || cashBalance > 0
     const profitPct =
         totalInvested > 0 ? (((totalValue - totalInvested) / totalInvested) * 100).toFixed(2) : null
 
@@ -820,6 +839,19 @@ export default function TFSAPortfolio({
             )}
 
             {/* Portfolio summary KPIs */}
+            {portfolioId != null && (
+                <CashAccountPanel
+                    portfolioId={portfolioId}
+                    cashBalance={cashBalance}
+                    currencyCode={portfolioCurrency}
+                    isTfsa={isTfsa}
+                    onChanged={() => {
+                        fetchCashBalance()
+                        setTransactionRefresh(prev => prev + 1)
+                    }}
+                />
+            )}
+
             {showSummary && (
                 <PaperCard className="p-5 sm:p-6">
                     <p className={paperEyebrow}>Portfolio summary</p>
@@ -831,6 +863,7 @@ export default function TFSAPortfolio({
                             </p>
                             <p className="mt-1 text-xs text-[var(--paper-muted)]">
                                 {holdings.length} holding{holdings.length !== 1 ? 's' : ''}
+                                {cashBalance > 0 ? ` · ${fmtPortfolio(cashBalance)} cash` : ''}
                             </p>
                         </div>
                         <div className="sm:px-5">
@@ -1223,6 +1256,7 @@ export default function TFSAPortfolio({
                 transactionDeleteModalTitle={isTfsa ? 'Delete ETF Transaction' : 'Delete transaction'}
                 onTransactionDeleted={() => {
                     fetchHoldings()
+                    fetchCashBalance()
                     setTransactionRefresh(prev => prev + 1)
                 }}
             />
@@ -1376,7 +1410,7 @@ export default function TFSAPortfolio({
                                     key={index}
                                     label={entry.name}
                                     amount={entry.value}
-                                    total={totalValue}
+                                    total={holdingsValue}
                                     display={<BlurredValue>{fmtPortfolio(entry.value)}</BlurredValue>}
                                     color={PAPER_CHART_COLORS[index % PAPER_CHART_COLORS.length]}
                                 />
@@ -1395,7 +1429,7 @@ export default function TFSAPortfolio({
                                 key={index}
                                 label={entry.name}
                                 amount={entry.value}
-                                total={totalValue}
+                                total={holdingsValue}
                                 display={<BlurredValue>{fmtPortfolio(entry.value)}</BlurredValue>}
                                 color={PAPER_CHART_COLORS[index % PAPER_CHART_COLORS.length]}
                             />
@@ -1441,6 +1475,7 @@ export default function TFSAPortfolio({
                     setSelectedHolding(null)
                 }}
                 holding={selectedHolding}
+                cashBalance={cashBalance}
                 onSuccess={handleTransactionSuccess}
             />
 

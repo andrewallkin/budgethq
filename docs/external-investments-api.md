@@ -95,6 +95,7 @@ No query parameters.
       "currency": "ZAR",
       "value": 450000.0,
       "value_base": 450000.0,
+      "cash": 1250.0,
       "is_retirement_annuity": false,
       "source": "sheets",
       "source_id": "google_sheets"
@@ -141,6 +142,7 @@ No query parameters.
 | `accounts[].currency` | Native currency of the sleeve |
 | `accounts[].value` | Total value in native currency |
 | `accounts[].value_base` | Total value converted to `base_currency` |
+| `accounts[].cash` | Sheets sleeves only: uninvested cash in native currency (included in `value`) |
 | `accounts[].is_retirement_annuity` | `true` when `product_type` is `ra` |
 | `accounts[].source` | `"sheets"` or `"playwright"` |
 | `accounts[].source_id` | Adapter id (`google_sheets`, `sygnia_playwright`, …) |
@@ -152,7 +154,7 @@ No query parameters.
 
 - **Playwright inclusion:** Every connected Playwright account is listed, for every adapter (Sygnia today; other brokers use the same `source: "playwright"` with a different `source_id`).
 - **FX on summary:** This endpoint reports whether FX is configured and if aggregation failed. It does **not** include individual FX rates. Use `/composition` for rates.
-- **Sheets sleeves:** Values are live holdings (shares × latest synced Google Sheets prices).
+- **Sheets sleeves:** Values are holdings (shares × latest synced Google Sheets prices) plus uninvested cash in the account.
 - **Playwright:** Value is the same figure as the Investments hub card (latest scrape / history).
 
 ---
@@ -236,6 +238,7 @@ Every account includes these fields:
 | `composition_available` | `true` if holdings are exposed |
 | `value` | Total in native currency |
 | `value_base` | Total in `base_currency` |
+| `cash` | Sheets sleeves only: uninvested cash in native currency |
 | `as_of` | Freshness for this sleeve |
 | `is_retirement_annuity` | `true` when the account is an RA |
 | `product_type` | Playwright only |
@@ -368,8 +371,8 @@ These endpoints are intentionally read-only and scoped:
 - No hourly/daily history series
 - No pre-computed attribution or “top movers” ranking
 - No ISIN fields
-- No cash balance line items
-- No withdrawal tracking
+- No cash movement history export
+- No withdrawal tracking outside Sheets sleeves
 - No legacy manual RA sleeve (`RAValueHistory`). Connected Playwright RA accounts are included instead.
 
 ---

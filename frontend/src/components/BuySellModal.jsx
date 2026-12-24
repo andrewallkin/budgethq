@@ -4,6 +4,7 @@ import axios from 'axios'
 import BlurredValue from './BlurredValue'
 import { formatCurrency, formatNumber } from '../utils/numberFormatting'
 import { formatSignedShareDelta, hasShareCountChange, shareCountDelta } from '../utils/shareAdjustment'
+import { buyCashCost, netSellProceeds } from '../utils/portfolioCash'
 import { ModalPortal, paperEyebrow, paperMoneyTone } from './appUi'
 
 const btnBase =
@@ -23,11 +24,14 @@ export default function BuySellModal({
     portfolioId = null,
     etfOnlyMode = true,
     portfolioCurrencyCode = 'ZAR',
+    cashBalance = 0,
 }) {
     const [transactionType, setTransactionType] = useState('BUY')
     const [shares, setShares] = useState('')
     const [pricePerShare, setPricePerShare] = useState('')
     const [transactionDate, setTransactionDate] = useState(new Date().toISOString().split('T')[0])
+    const [fees, setFees] = useState('')
+    const [proceedsDestination, setProceedsDestination] = useState('cash')
     const [submitting, setSubmitting] = useState(false)
     const [error, setError] = useState('')
 
@@ -52,6 +56,8 @@ export default function BuySellModal({
             setShares('')
             setPricePerShare(holding.current_price ? holding.current_price.toString() : '')
             setTransactionDate(new Date().toISOString().split('T')[0])
+            setFees('')
+            setProceedsDestination('cash')
             setError('')
         }
     }, [isOpen, holding])
@@ -140,15 +146,36 @@ export default function BuySellModal({
                 return
             }
 
+            const feeAmount = fees.trim() === '' ? 0 : parseFloat(fees)
+            if (!Number.isFinite(feeAmount) || feeAmount < 0) {
+                setError('Fees cannot be negative')
+                setSubmitting(false)
+                return
+            }
+            if (transactionType === 'SELL' && feeAmount > sharesNum * effectivePrice) {
+                setError('Sell fees cannot exceed sale proceeds')
+                setSubmitting(false)
+                return
+            }
+            if (transactionType === 'BUY' && buyCashCost(sharesNum, effectivePrice, feeAmount) > (Number(cashBalance) || 0) + 0.005) {
+                setError('Not enough cash in this account. Fund, contribute, or adjust cash first.')
+                setSubmitting(false)
+                return
+            }
+
             const payload = {
                 holding_id: holding.id,
                 transaction_type: transactionType,
                 shares: sharesNum,
                 price_per_share: effectivePrice,
                 transaction_date: transactionDate,
+                fees: feeAmount,
             }
             if (transactionType === 'BUY') {
                 payload.total_cost_basis = sharesNum * effectivePrice
+            }
+            if (transactionType === 'SELL') {
+                payload.proceeds_destination = proceedsDestination
             }
 
             await axios.post(
@@ -173,7 +200,12 @@ export default function BuySellModal({
             ? parseFloat(pricePerShare) || holding?.current_price || 0
             : holding?.current_price || 0
 
+    const feeAmountForDisplay = fees.trim() === '' ? 0 : parseFloat(fees) || 0
     const totalValue = (parseFloat(shares) || 0) * effectivePriceForDisplay
+    const cashImpact =
+        transactionType === 'SELL'
+            ? netSellProceeds(parseFloat(shares) || 0, effectivePriceForDisplay, feeAmountForDisplay)
+            : buyCashCost(parseFloat(shares) || 0, effectivePriceForDisplay, feeAmountForDisplay)
     const newShareCount =
         transactionType === 'BUY'
             ? holding.shares + (parseFloat(shares) || 0)
@@ -360,6 +392,60 @@ export default function BuySellModal({
                         </div>
                     )}
 
+                    {!isAdjust && (
+                        <div>
+                            <label htmlFor="buy-sell-fees" className={fieldLabel}>
+                                {isSell ? 'Disinvestment fees' : 'Buy costs'}{' '}
+                                <span className="font-normal text-[var(--paper-muted)]">(optional)</span>
+                            </label>
+                            <input
+                                id="buy-sell-fees"
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                value={fees}
+                                onChange={(e) => setFees(e.target.value)}
+                                placeholder="0.00"
+                                className={fieldInput}
+                            />
+                        </div>
+                    )}
+
+                    {isSell && (
+                        <fieldset>
+                            <legend className={fieldLabel}>Sale proceeds</legend>
+                            <div className="flex overflow-hidden rounded-md border border-[var(--paper-line)]" role="group" aria-label="Sale proceeds destination">
+                                {[
+                                    { id: 'cash', label: 'Keep as cash' },
+                                    { id: 'withdraw', label: 'Withdraw' },
+                                ].map((option, index) => (
+                                    <button
+                                        key={option.id}
+                                        type="button"
+                                        aria-pressed={proceedsDestination === option.id}
+                                        onClick={() => setProceedsDestination(option.id)}
+                                        className={`flex-1 cursor-pointer py-2.5 text-sm font-medium transition-colors focus:ring-2 focus:ring-inset focus:ring-[var(--paper-accent)]/20 ${
+                                            index > 0 ? 'border-l border-[var(--paper-line)]' : ''
+                                        } ${
+                                            proceedsDestination === option.id
+                                                ? 'bg-[var(--paper-ink)] text-[var(--paper-card)]'
+                                                : 'bg-[var(--paper-card)] text-[var(--paper-muted)] hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)]'
+                                        }`}
+                                    >
+                                        {option.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </fieldset>
+                    )}
+
+                    {isBuy && (
+                        <p className="text-xs text-[var(--paper-muted)]">
+                            Cash available:{' '}
+                            <BlurredValue>{money(cashBalance || 0)}</BlurredValue>
+                        </p>
+                    )}
+
                     <div>
                         <label htmlFor="buy-sell-date" className={fieldLabel}>
                             Transaction Date
@@ -412,6 +498,18 @@ export default function BuySellModal({
                                     <span className="text-[var(--paper-muted)]">Total Value</span>
                                     <span className={`font-bold ${paperMoneyTone(isBuy ? -1 : 1)}`}>
                                         <BlurredValue>{money(totalValue)}</BlurredValue>
+                                    </span>
+                                </div>
+                                <div className="mb-2 flex justify-between text-sm">
+                                    <span className="text-[var(--paper-muted)]">
+                                        {isSell
+                                            ? proceedsDestination === 'cash'
+                                                ? 'Cash added'
+                                                : 'Withdrawn proceeds'
+                                            : 'Cash spent'}
+                                    </span>
+                                    <span className="font-medium text-[var(--paper-ink)]">
+                                        <BlurredValue>{money(cashImpact)}</BlurredValue>
                                     </span>
                                 </div>
                                 <div className="flex justify-between text-sm">
