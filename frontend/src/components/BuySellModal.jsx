@@ -111,24 +111,16 @@ export default function BuySellModal({
             }
 
             let effectivePrice = null
-            if (transactionType === 'BUY') {
-                if (pricePerShare.trim() !== '') {
-                    const customPrice = parseFloat(pricePerShare)
-                    if (isNaN(customPrice) || customPrice <= 0) {
-                        setError('Price per share must be a positive number')
-                        setSubmitting(false)
-                        return
-                    }
-                    effectivePrice = customPrice
-                } else if (!holding.current_price || holding.current_price <= 0) {
-                    setError('No price available. Please enter a price or sync prices first.')
+            if (pricePerShare.trim() !== '') {
+                const customPrice = parseFloat(pricePerShare)
+                if (isNaN(customPrice) || customPrice <= 0) {
+                    setError('Price per share must be a positive number')
                     setSubmitting(false)
                     return
-                } else {
-                    effectivePrice = holding.current_price
                 }
+                effectivePrice = customPrice
             } else if (!holding.current_price || holding.current_price <= 0) {
-                setError('No price available. Please sync prices first.')
+                setError('No price available. Please enter a price or sync prices first.')
                 setSubmitting(false)
                 return
             } else {
@@ -196,7 +188,7 @@ export default function BuySellModal({
     if (!isOpen || !holding) return null
 
     const effectivePriceForDisplay =
-        transactionType === 'BUY' && pricePerShare.trim() !== ''
+        pricePerShare.trim() !== ''
             ? parseFloat(pricePerShare) || holding?.current_price || 0
             : holding?.current_price || 0
 
@@ -348,7 +340,7 @@ export default function BuySellModal({
                         )}
                     </div>
 
-                    {isAdjust ? null : isBuy ? (
+                    {!isAdjust && (
                         <div>
                             <label htmlFor="buy-sell-price" className={fieldLabel}>
                                 Price Per Share{' '}
@@ -373,22 +365,6 @@ export default function BuySellModal({
                             <p className="mt-1 text-xs text-[var(--paper-muted)]">
                                 Editable. Leave blank to use current Google Sheets price.
                             </p>
-                        </div>
-                    ) : (
-                        <div>
-                            <span className={fieldLabel}>
-                                Price Per Share
-                                <span className="ml-2 text-xs font-normal text-[var(--paper-muted)]">
-                                    (from Google Sheets)
-                                </span>
-                            </span>
-                            <div className="flex items-center rounded-md border border-[var(--paper-line)] bg-[var(--paper-canvas)] px-3 py-2.5">
-                                <span className="font-medium text-[var(--paper-ink)]">
-                                    <BlurredValue>
-                                        {holding.current_price != null ? money(holding.current_price) : '—'}
-                                    </BlurredValue>
-                                </span>
-                            </div>
                         </div>
                     )}
 
@@ -483,10 +459,7 @@ export default function BuySellModal({
                             </div>
                         )}
 
-                    {!isAdjust && shares &&
-                        (transactionType === 'SELL'
-                            ? holding?.current_price
-                            : pricePerShare.trim() || holding?.current_price) && (
+                    {!isAdjust && shares && (pricePerShare.trim() || holding?.current_price) && (
                             <div
                                 className={`rounded-md border p-4 ${
                                     isBuy
@@ -549,9 +522,7 @@ export default function BuySellModal({
                             !shares ||
                             (isAdjust
                                 ? (holding.shares || 0) <= 0 || !hasShareCountChange(holding.shares, parsedShares)
-                                : isSell
-                                  ? !holding?.current_price
-                                  : !pricePerShare.trim() && !holding?.current_price)
+                                : !pricePerShare.trim() && !holding?.current_price)
                         }
                         className={isSell ? btnBrick : btnPrimary}
                     >
