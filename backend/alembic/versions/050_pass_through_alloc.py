@@ -1,7 +1,7 @@
 """add transaction link_type and budget allocation_tier
 
-Revision ID: 050_pass_through_and_allocation_tier
-Revises: 049_transaction_occurrence_identity
+Revision ID: 050_pass_through_alloc
+Revises: 049_occurrence_identity
 Create Date: 2026-12-24
 """
 
@@ -10,8 +10,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "050_pass_through_and_allocation_tier"
-down_revision: str | None = "049_transaction_occurrence_identity"
+revision: str = "050_pass_through_alloc"
+down_revision: str | None = "049_occurrence_identity"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

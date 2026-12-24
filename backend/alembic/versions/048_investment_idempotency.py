@@ -1,6 +1,6 @@
 """idempotency cache for external Sheets investment trades
 
-Revision ID: 048_external_investment_idempotency
+Revision ID: 048_investment_idempotency
 Revises: 047_sheets_account_cash
 Create Date: 2026-12-24
 """
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "048_external_investment_idempotency"
+revision: str = "048_investment_idempotency"
 down_revision: str | None = "047_sheets_account_cash"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

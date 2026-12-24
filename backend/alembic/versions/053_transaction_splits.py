@@ -1,7 +1,7 @@
 """add transaction_splits
 
 Revision ID: 053_transaction_splits
-Revises: 052_pending_annotations_and_rule_source
+Revises: 052_pending_annotations
 Create Date: 2026-12-24
 """
 
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "053_transaction_splits"
-down_revision: str | None = "052_pending_annotations_and_rule_source"
+down_revision: str | None = "052_pending_annotations"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
