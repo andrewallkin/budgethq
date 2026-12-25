@@ -12,10 +12,11 @@ from .database import SessionLocal
 from .investec_service import InvestecService
 from .investec_transaction_identity import (
     assign_occurrences,
+    disambiguated_occurrence_uuid,
     legacy_transaction_uuid,
     match_existing_transaction,
     next_occurrence_index,
-    occurrence_uuid,
+    resolve_insert_uuid,
 )
 from .pending_transactions import apply_pending_annotations_to_posted, upsert_pending_rows
 from .transaction_categorizer import TransactionCategorizer
@@ -208,7 +209,14 @@ def _cooldown_retry_after(db: Session, user_id: int) -> int | None:
     return None
 
 
-def sync_user_transactions_now(db: Session, user_id: int, account_ids=None, include_balances: bool = True) -> dict:
+def sync_user_transactions_now(
+    db: Session,
+    user_id: int,
+    account_ids=None,
+    include_balances: bool = True,
+    from_date: str | None = None,
+    to_date: str | None = None,
+) -> dict:
     """On-demand sync for one user, with a 60s cooldown and single-flight lock."""
     from fastapi import HTTPException
 
@@ -236,17 +244,22 @@ def sync_user_transactions_now(db: Session, user_id: int, account_ids=None, incl
         accounts = query.all()
         results = []
         for account in accounts:
-            stats = _sync_account_transactions(db, account) or {}
+            stats = _sync_account_transactions(db, account, from_date=from_date, to_date=to_date) or {}
             results.append(
                 {
                     "account_id": account.id,
                     "new_transactions": stats.get("new_transactions", 0),
                     "categorized": stats.get("categorized", 0),
+                    "skipped_collisions": stats.get("skipped_collisions", 0),
                     "last_synced": account.last_synced.isoformat() if account.last_synced else None,
                     "balance_updated_at": account.balance_updated_at.isoformat() if account.balance_updated_at else None,
                 }
             )
-        return {"accounts": results}
+        payload = {"accounts": results}
+        if from_date or to_date:
+            payload["from_date"] = from_date
+            payload["to_date"] = to_date
+        return payload
     finally:
         _release_user_sync_lock(db, user_id)
 
@@ -339,7 +352,12 @@ def sync_investec_transactions(db: Session = None, user_id: int = None):
             db.close()
 
 
-def _sync_account_transactions(db: Session, account: models.InvestecAccount):
+def _sync_account_transactions(
+    db: Session,
+    account: models.InvestecAccount,
+    from_date: str | None = None,
+    to_date: str | None = None,
+):
     """Sync transactions for a single account"""
     user = account.owner
 
@@ -352,14 +370,16 @@ def _sync_account_transactions(db: Session, account: models.InvestecAccount):
     investec = InvestecService(client_id, client_secret, api_key)
 
     # Determine date range for sync
-    if account.last_synced:
-        # Fetch from last sync (with 1-day overlap to catch updates)
-        from_date = (account.last_synced - timedelta(days=1)).strftime("%Y-%m-%d")
-    else:
-        # Initial sync: fetch last 180 days (6 months)
-        from_date = (datetime.utcnow() - timedelta(days=180)).strftime("%Y-%m-%d")
+    if from_date is None:
+        if account.last_synced:
+            # Fetch from last sync (with 1-day overlap to catch updates)
+            from_date = (account.last_synced - timedelta(days=1)).strftime("%Y-%m-%d")
+        else:
+            # Initial sync: fetch last 180 days (6 months)
+            from_date = (datetime.utcnow() - timedelta(days=180)).strftime("%Y-%m-%d")
 
-    to_date = datetime.utcnow().strftime("%Y-%m-%d")
+    if to_date is None:
+        to_date = datetime.utcnow().strftime("%Y-%m-%d")
 
     # Fetch posted transactions separately from pending so a posted copy is never
     # treated as a duplicate of its pending row.
@@ -382,7 +402,7 @@ def _sync_account_transactions(db: Session, account: models.InvestecAccount):
     ).order_by(models.CategorizationRule.priority.desc()).all()
     valid_rules = [rule for rule in rules if is_valid_category(rule.category)]
 
-    new_count, categorized_count = _ingest_posted_transactions(
+    new_count, categorized_count, skipped_collisions = _ingest_posted_transactions(
         db, user, account, api_transactions, valid_rules
     )
     upsert_pending_rows(db, user, account, pending_transactions)
@@ -396,6 +416,7 @@ def _sync_account_transactions(db: Session, account: models.InvestecAccount):
         extra={
             "new_count": new_count,
             "categorized_count": categorized_count,
+            "skipped_collisions": skipped_collisions,
             "account_id": account.id,
         },
     )
@@ -403,6 +424,7 @@ def _sync_account_transactions(db: Session, account: models.InvestecAccount):
         "account_id": account.id,
         "new_transactions": new_count,
         "categorized": categorized_count,
+        "skipped_collisions": skipped_collisions,
         "last_synced": account.last_synced.isoformat() if account.last_synced else None,
     }
 
@@ -476,7 +498,7 @@ def _sync_historical_transactions_locked(db, user, months, service, accounts) ->
                 include_pending=True
             )
 
-            new_count, categorized_count = _ingest_posted_transactions(
+            new_count, categorized_count, _skipped = _ingest_posted_transactions(
                 db, user, account, api_transactions, valid_rules
             )
             upsert_pending_rows(db, user, account, pending_transactions)
@@ -540,8 +562,10 @@ def _ingest_posted_transactions(db: Session, user, account, api_transactions, va
     """Insert missing posted occurrences without dropping same-day repeats."""
     new_count = 0
     categorized_count = 0
+    skipped_collisions = 0
     existing_rows = _posted_rows_for_account(db, user.id, account.id)
     claimed_ids: set[int] = set()
+    reserved_uuids: set[str] = set()
 
     for assigned in assign_occurrences(api_transactions):
         api_txn = assigned["api_txn"]
@@ -556,7 +580,13 @@ def _ingest_posted_transactions(db: Session, user, account, api_transactions, va
         occurrence_index = next_occurrence_index(
             existing_rows, assigned["fingerprint"], account.investec_account_id
         )
-        investec_uuid = occurrence_uuid(api_txn, occurrence_index)
+        investec_uuid = resolve_insert_uuid(
+            api_txn,
+            occurrence_index,
+            existing_rows,
+            account.investec_account_id,
+            reserved_uuids,
+        )
         new_txn = models.BankTransaction(
             user_id=user.id,
             account_id=account.id,
@@ -577,17 +607,33 @@ def _ingest_posted_transactions(db: Session, user, account, api_transactions, va
             synced_at=get_sast_now()
         )
 
-        sp = db.begin_nested()
-        try:
-            db.add(new_txn)
-            db.flush()
-            sp.commit()
-        except IntegrityError:
-            sp.rollback()
-            logger.debug(
-                "Skipping duplicate transaction %s (concurrent insert)",
-                investec_uuid,
-            )
+        inserted = False
+        for attempt in range(3):
+            sp = db.begin_nested()
+            try:
+                db.add(new_txn)
+                db.flush()
+                sp.commit()
+                inserted = True
+                break
+            except IntegrityError:
+                sp.rollback()
+                if attempt == 0:
+                    new_txn.investec_uuid = disambiguated_occurrence_uuid(api_txn, occurrence_index)
+                    reserved_uuids.add(new_txn.investec_uuid)
+                    continue
+                skipped_collisions += 1
+                logger.warning(
+                    "Skipping transaction after identity collision account=%s date=%s amount=%s type=%s description=%s uuid=%s",
+                    account.id,
+                    api_txn.get("transactionDate"),
+                    api_txn.get("amount"),
+                    api_txn.get("type"),
+                    api_txn.get("description"),
+                    new_txn.investec_uuid,
+                )
+                break
+        if not inserted:
             continue
 
         existing_rows.append(new_txn)
@@ -609,8 +655,11 @@ def _ingest_posted_transactions(db: Session, user, account, api_transactions, va
             rule.usage_count += 1
             categorized_count += 1
         apply_pending_annotations_to_posted(db, user, account, new_txn)
+        if rule is not None and new_txn.category_source == "pending":
+            rule.usage_count = max(0, (rule.usage_count or 1) - 1)
+            categorized_count = max(0, categorized_count - 1)
 
-    return new_count, categorized_count
+    return new_count, categorized_count, skipped_collisions
 
 
 def _generate_transaction_uuid(api_txn: dict) -> str:

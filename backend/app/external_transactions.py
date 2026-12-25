@@ -24,7 +24,13 @@ def _link_summary(link: models.TransactionLink, role: str) -> dict:
     }
 
 
-def transaction_payload(txn: models.BankTransaction, links=None, splits=None, funded_by_manual_account_name=None) -> dict:
+def transaction_payload(
+    txn: models.BankTransaction,
+    links=None,
+    splits=None,
+    funded_by_manual_account_name=None,
+    funded_by_investec_account_name=None,
+) -> dict:
     links = links if links is not None else []
     account = getattr(txn, "account", None)
     account_name = (account_display_name(account) or "") if account is not None else ""
@@ -59,6 +65,8 @@ def transaction_payload(txn: models.BankTransaction, links=None, splits=None, fu
         "budget_period_override": getattr(txn, "budget_period_override", None),
         "funded_by_manual_account_id": getattr(txn, "funded_by_manual_account_id", None),
         "funded_by_manual_account_name": funded_by_manual_account_name,
+        "funded_by_investec_account_id": getattr(txn, "funded_by_investec_account_id", None),
+        "funded_by_investec_account_name": funded_by_investec_account_name,
         "funded_amount": getattr(txn, "funded_amount", None),
         "splits": splits or [],
         "is_split": bool(splits),
@@ -111,12 +119,19 @@ def list_transactions(
         account.id: account.name
         for account in db.query(models.ManualBankAccount).filter(models.ManualBankAccount.user_id == user_id).all()
     }
+    from .transaction_query import account_display_name
+
+    investec_names = {
+        account.id: account_display_name(account)
+        for account in db.query(models.InvestecAccount).filter(models.InvestecAccount.user_id == user_id).all()
+    }
     rows = []
     for txn in transactions:
         links = get_links_for_transaction(db, user_id, txn.id)
         splits = [serialize_split(row) for row in splits_by_txn.get(txn.id, [])]
         funded_name = account_names.get(getattr(txn, "funded_by_manual_account_id", None))
-        rows.append(transaction_payload(txn, links, splits, funded_name))
+        investec_funded_name = investec_names.get(getattr(txn, "funded_by_investec_account_id", None))
+        rows.append(transaction_payload(txn, links, splits, funded_name, investec_funded_name))
     hidden_count = count_hidden_transactions(
         db,
         user_id,
@@ -191,7 +206,17 @@ def payload_for_transaction(db: Session, user_id: int, txn: models.BankTransacti
             .first()
         )
         funded_name = account.name if account else None
-    return transaction_payload(txn, links, splits, funded_name)
+    investec_funded_name = None
+    investec_funded_id = getattr(txn, "funded_by_investec_account_id", None)
+    if investec_funded_id:
+        investec_account = (
+            db.query(models.InvestecAccount)
+            .filter(models.InvestecAccount.id == investec_funded_id, models.InvestecAccount.user_id == user_id)
+            .first()
+        )
+        if investec_account:
+            investec_funded_name = account_display_name(investec_account)
+    return transaction_payload(txn, links, splits, funded_name, investec_funded_name)
 
 
 def get_transaction(db: Session, user_id: int, transaction_id: int) -> dict:

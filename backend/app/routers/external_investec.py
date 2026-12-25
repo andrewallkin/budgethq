@@ -105,6 +105,40 @@ def _resolve_profile_id(service: InvestecService) -> tuple[Optional[int], Any]:
 class ExternalSyncRequest(BaseModel):
     account_ids: Optional[list[int]] = None
     include_balances: bool = True
+    from_date: Optional[str] = None
+    to_date: Optional[str] = None
+    months: Optional[int] = None
+
+
+def _parse_sync_date(value: str, field: str):
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"{field} must be YYYY-MM-DD") from exc
+
+
+def _resolve_sync_range(body: ExternalSyncRequest) -> tuple[Optional[str], Optional[str]]:
+    if body.months is not None and (body.from_date or body.to_date):
+        raise HTTPException(status_code=400, detail="Pass either months or from_date/to_date, not both")
+    if body.months is None and not body.from_date and not body.to_date:
+        return None, None
+    today = datetime.utcnow().date()
+    if body.months is not None:
+        if not 1 <= int(body.months) <= 12:
+            raise HTTPException(status_code=400, detail="months must be between 1 and 12")
+        start = today - timedelta(days=30 * int(body.months))
+        return start.isoformat(), today.isoformat()
+    if not body.from_date or not body.to_date:
+        raise HTTPException(status_code=400, detail="from_date and to_date must be provided together")
+    start = _parse_sync_date(body.from_date, "from_date")
+    end = _parse_sync_date(body.to_date, "to_date")
+    if start > end:
+        raise HTTPException(status_code=400, detail="from_date must be on or before to_date")
+    if end > today:
+        raise HTTPException(status_code=400, detail="to_date cannot be in the future")
+    if (end - start).days > 366:
+        raise HTTPException(status_code=400, detail="Sync range cannot exceed 12 months")
+    return start.isoformat(), end.isoformat()
 
 
 @router.post("/sync")
@@ -113,11 +147,14 @@ async def trigger_external_sync(
     current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
     db: Session = Depends(database.get_db),
 ):
+    from_date, to_date = _resolve_sync_range(body)
     return sync_user_transactions_now(
         db,
         current_user.id,
         account_ids=body.account_ids,
         include_balances=body.include_balances,
+        from_date=from_date,
+        to_date=to_date,
     )
 
 

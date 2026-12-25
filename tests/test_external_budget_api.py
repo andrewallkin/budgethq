@@ -72,8 +72,8 @@ class TestBudgetSummary:
 
         with patch("app.routers.external_budget.monthly_budget_income_for_user", return_value=None), \
              patch("app.routers.external_budget.load_resolved_plan", return_value=plan), \
-             patch("app.routers.external_budget.get_current_period",
-                   return_value=(date(2026, 9, 22), date(2026, 10, 21))):
+             patch("app.routers.external_budget.get_current_period_for_user",
+                   return_value=(date(2026, 9, 22), date(2026, 10, 21), 2026, 10)):
             client = _make_client(MagicMock(), user=user)
             response = client.get("/api/external/budget/summary")
 
@@ -97,8 +97,8 @@ class TestBudgetSummary:
 
         with patch("app.routers.external_budget.monthly_budget_income_for_user", return_value=income), \
              patch("app.routers.external_budget.load_resolved_plan", return_value=plan), \
-             patch("app.routers.external_budget.get_current_period",
-                   return_value=(date(2026, 9, 22), date(2026, 10, 21))):
+             patch("app.routers.external_budget.get_current_period_for_user",
+                   return_value=(date(2026, 9, 22), date(2026, 10, 21), 2026, 10)):
             client = _make_client(MagicMock(), user=user)
             response = client.get("/api/external/budget/summary")
 
@@ -170,7 +170,7 @@ class TestBudgetComparison:
         txn_query = MagicMock()
         txn_query.all.return_value = []
 
-        with patch("app.budget_period.get_current_period_for_user",
+        with patch("app.routers.external_budget.get_current_period_for_user",
                    return_value=(date(2026, 10, 1), date(2026, 10, 31), 2026, 10)), \
              patch("app.budget_period.load_transactions_overridden_into_period", return_value=[]), \
              patch("app.routers.external_budget.build_transactions_query", return_value=txn_query), \
@@ -192,9 +192,7 @@ class TestBudgetComparison:
         # every request in the loop below.
         db.query.return_value = budget_query
 
-        with patch("app.routers.external_budget.get_period_dates_for_end_month",
-                   return_value=(date(2026, 9, 22), date(2026, 10, 21))), \
-             patch("app.routers.external_budget.build_transactions_query") as txn_query, \
+        with patch("app.routers.external_budget.build_transactions_query") as txn_query, \
              patch("app.routers.external_budget.build_budget_comparison"):
             client = _make_client(db, user=user)
             for period in ["2026-10-15", "junk", "2026", "2026-13", "1900-01"]:

@@ -909,21 +909,32 @@ export default function BankTransactions() {
                                         <option value="">Uncategorized</option>
                                         <CategoryOptions />
                                     </select>
-                                    <label className="sr-only" htmlFor={`pending-funding-${row.pending_key}`}>GoalSave funding</label>
+                                    <label className="sr-only" htmlFor={`pending-funding-${row.pending_key}`}>Savings funding</label>
                                     <select
                                         id={`pending-funding-${row.pending_key}`}
-                                        value={row.funded_by_manual_account_id || ''}
+                                        value={
+                                            row.funded_by_investec_account_id
+                                                ? `investec:${row.funded_by_investec_account_id}`
+                                                : (row.funded_by_manual_account_id ? `manual:${row.funded_by_manual_account_id}` : '')
+                                        }
                                         onChange={async (e) => {
-                                            await axios.patch(`/api/investec/pending-transactions/${row.pending_key}`, {
-                                                funded_by_manual_account_id: e.target.value ? Number(e.target.value) : null,
-                                            })
+                                            const value = e.target.value
+                                            const payload = { funded_by_manual_account_id: null, funded_by_investec_account_id: null }
+                                            if (value.startsWith('manual:')) payload.funded_by_manual_account_id = Number(value.slice(7))
+                                            if (value.startsWith('investec:')) payload.funded_by_investec_account_id = Number(value.slice(9))
+                                            await axios.patch(`/api/investec/pending-transactions/${row.pending_key}`, payload)
                                             fetchPending()
                                         }}
                                         className="rounded-md border border-[var(--paper-line)] bg-transparent px-2 py-1 text-xs"
                                     >
-                                        <option value="">Not GoalSave-funded</option>
-                                        {manualAccounts.map((account) => (
-                                            <option key={account.id} value={account.id}>{account.name}</option>
+                                        <option value="">Not funded from savings</option>
+                                        {manualAccounts.filter((account) => !account.is_archived).map((account) => (
+                                            <option key={`manual-${account.id}`} value={`manual:${account.id}`}>{account.name}</option>
+                                        ))}
+                                        {accounts.filter((account) => !account.is_primary && account.is_active !== false).map((account) => (
+                                            <option key={`investec-${account.id}`} value={`investec:${account.id}`}>
+                                                {account.reference_name || account.account_name || `Investec ${account.id}`}
+                                            </option>
                                         ))}
                                     </select>
                                     <label className="sr-only" htmlFor={`pending-note-${row.pending_key}`}>Note</label>

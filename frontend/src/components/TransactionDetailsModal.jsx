@@ -16,6 +16,20 @@ import {
     paperMoneyTone,
 } from './appUi'
 
+function fundingSelectValue(transaction) {
+    if (transaction?.funded_by_investec_account_id) return `investec:${transaction.funded_by_investec_account_id}`
+    if (transaction?.funded_by_manual_account_id) return `manual:${transaction.funded_by_manual_account_id}`
+    return ''
+}
+
+function parseFundingSelect(value) {
+    if (!value) return { funded_by_manual_account_id: null, funded_by_investec_account_id: null }
+    const [kind, rawId] = String(value).split(':')
+    const id = Number(rawId)
+    if (kind === 'investec') return { funded_by_manual_account_id: null, funded_by_investec_account_id: id }
+    return { funded_by_manual_account_id: id, funded_by_investec_account_id: null }
+}
+
 function DetailRow({ label, children }) {
     return (
         <div className="flex items-start justify-between gap-4 py-3">
@@ -41,6 +55,7 @@ export default function TransactionDetailsModal({
     const [hiding, setHiding] = useState(false)
     const [hideError, setHideError] = useState('')
     const [manualAccounts, setManualAccounts] = useState([])
+    const [investecAccounts, setInvestecAccounts] = useState([])
     const [fundingAccountId, setFundingAccountId] = useState('')
     const [fundingAmount, setFundingAmount] = useState('')
     const [fundingError, setFundingError] = useState('')
@@ -56,10 +71,13 @@ export default function TransactionDetailsModal({
         axios.get('/api/manual-accounts').then((response) => {
             setManualAccounts(Array.isArray(response.data) ? response.data : [])
         }).catch(() => setManualAccounts([]))
+        axios.get('/api/investec/accounts').then((response) => {
+            setInvestecAccounts(Array.isArray(response.data) ? response.data : [])
+        }).catch(() => setInvestecAccounts([]))
     }, [isOpen])
 
     useEffect(() => {
-        setFundingAccountId(transaction?.funded_by_manual_account_id ? String(transaction.funded_by_manual_account_id) : '')
+        setFundingAccountId(fundingSelectValue(transaction))
         setFundingAmount(transaction?.funded_amount != null ? String(transaction.funded_amount) : '')
         setPeriodOverride(transaction?.budget_period_override || '')
         setNote(transaction?.note || '')
@@ -69,7 +87,9 @@ export default function TransactionDetailsModal({
                 ? existing.map((split) => ({
                     amount: String(split.amount ?? ''),
                     category: split.category || 'groceries',
-                    funded_by_manual_account_id: split.funded_by_manual_account_id ? String(split.funded_by_manual_account_id) : '',
+                    funded_by_manual_account_id: split.funded_by_investec_account_id
+                        ? `investec:${split.funded_by_investec_account_id}`
+                        : (split.funded_by_manual_account_id ? `manual:${split.funded_by_manual_account_id}` : ''),
                 }))
                 : [
                     { amount: '', category: transaction?.category && EXPENSE_CATEGORIES.includes(transaction.category) ? transaction.category : 'groceries', funded_by_manual_account_id: '' },
@@ -78,7 +98,7 @@ export default function TransactionDetailsModal({
         )
         setSplitError('')
         setCreateRule(false)
-    }, [transaction?.id, transaction?.funded_by_manual_account_id, transaction?.funded_amount, transaction?.budget_period_override, transaction?.note, transaction?.splits, transaction?.category])
+    }, [transaction?.id, transaction?.funded_by_manual_account_id, transaction?.funded_by_investec_account_id, transaction?.funded_amount, transaction?.budget_period_override, transaction?.note, transaction?.splits, transaction?.category])
 
     if (!transaction) return null
 
@@ -126,7 +146,7 @@ export default function TransactionDetailsModal({
         setFundingError('')
         try {
             await axios.patch(`/api/investec/transactions/${transaction.id}`, {
-                funded_by_manual_account_id: fundingAccountId ? Number(fundingAccountId) : null,
+                ...parseFundingSelect(fundingAccountId),
                 funded_amount: fundingAmount === '' ? null : Number(fundingAmount),
             })
             await onTransactionUpdated?.()
@@ -306,18 +326,27 @@ export default function TransactionDetailsModal({
 
                     {isDebit && (
                         <div className="space-y-2">
-                            <p className={paperEyebrow}>Funded by GoalSave</p>
+                            <p className={paperEyebrow}>Funded by savings</p>
+                            <label className="sr-only" htmlFor="transaction-funding-account">Funding account</label>
                             <select
+                                id="transaction-funding-account"
                                 value={fundingAccountId}
                                 onChange={(e) => setFundingAccountId(e.target.value)}
                                 className="w-full rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm text-[var(--paper-ink)]"
                             >
-                                <option value="">Not GoalSave-funded</option>
-                                {manualAccounts.map((account) => (
-                                    <option key={account.id} value={account.id}>{account.name}</option>
+                                <option value="">Not funded from savings</option>
+                                {manualAccounts.filter((account) => !account.is_archived).map((account) => (
+                                    <option key={`manual-${account.id}`} value={`manual:${account.id}`}>{account.name}</option>
+                                ))}
+                                {investecAccounts.filter((account) => !account.is_primary && account.is_active !== false).map((account) => (
+                                    <option key={`investec-${account.id}`} value={`investec:${account.id}`}>
+                                        {account.reference_name || account.account_name || `Investec ${account.id}`}
+                                    </option>
                                 ))}
                             </select>
+                            <label className="sr-only" htmlFor="transaction-funding-amount">Funded amount</label>
                             <input
+                                id="transaction-funding-amount"
                                 type="number"
                                 min="0"
                                 step="0.01"
@@ -344,9 +373,7 @@ export default function TransactionDetailsModal({
                                     .map((row) => ({
                                         amount: Number(row.amount) || 0,
                                         category: row.category,
-                                        funded_by_manual_account_id: row.funded_by_manual_account_id
-                                            ? Number(row.funded_by_manual_account_id)
-                                            : null,
+                                        ...parseFundingSelect(row.funded_by_manual_account_id),
                                     }))
                                     .filter((row) => row.amount > 0)
                                 const allocated = cleaned.reduce((sum, row) => sum + row.amount, 0)
@@ -418,8 +445,13 @@ export default function TransactionDetailsModal({
                                             className="w-full rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm"
                                         >
                                             <option value="">Personal budget</option>
-                                            {manualAccounts.map((account) => (
-                                                <option key={account.id} value={account.id}>{account.name}</option>
+                                            {manualAccounts.filter((account) => !account.is_archived).map((account) => (
+                                                <option key={`manual-${account.id}`} value={`manual:${account.id}`}>{account.name}</option>
+                                            ))}
+                                            {investecAccounts.filter((account) => !account.is_primary && account.is_active !== false).map((account) => (
+                                                <option key={`investec-${account.id}`} value={`investec:${account.id}`}>
+                                                    {account.reference_name || account.account_name || `Investec ${account.id}`}
+                                                </option>
                                             ))}
                                         </select>
                                     </div>

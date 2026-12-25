@@ -81,13 +81,15 @@ http://localhost:8000/api/external
 | `/budget/summary` | GET | Income, period, expected totals, included/excluded items | read-only |
 | `/budget/comparison` | GET | Budget vs actual per category for a period | read-only |
 | `/budget/safe-to-spend` | GET | Remaining disposable budget after posted and pending spend | read-only |
+| `/budget/period/{year}/{month}/dates` | PATCH/DELETE | Set or clear custom period dates | full-access |
+| `/budget/period/{year}/{month}/lines/{line_id}` | PATCH | Update a budget line (`allocation_tier`, `amount`, `excluded`, `transaction_category`, `name`) | full-access |
 | `/transactions` | GET | Filterable transaction list | read-only |
 | `/transactions/{id}` | GET | Single transaction | read-only |
 | `/transactions/link-candidates?credit_id=` | GET | Debit candidates for a refund credit | read-only |
 | `/transactions/{id}/category` | PATCH | Classify / unclassify | full-access |
 | `/transactions/categories` | PATCH | Batch classify (≤100) | full-access |
 | `/transactions/{id}/hidden` | PATCH | Hide / unhide | full-access |
-| `/transactions/{id}/funding` | PATCH | Mark a debit as GoalSave-funded | full-access |
+| `/transactions/{id}/funding` | PATCH | Mark a debit as funded by a manual or Investec savings account | full-access |
 | `/transactions/{id}/splits` | PUT | Replace category/funding splits | full-access |
 | `/transactions/{id}/period` | PATCH | Move a row to another budget period | full-access |
 | `/pending-transactions` | GET | Stored pending charges and annotations | read-only |
@@ -225,6 +227,8 @@ curl -s "https://budgethq.andrewallkin.com/api/external/budget/summary" \
 | `items[].amount` | Budgeted amount |
 | `items[].transaction_category` | Category slug the line item is tagged with (`"uncategorized"` when untagged) |
 | `items[].excluded` | Always `false` in `included_items`, `true` in `excluded_items` |
+| `items[].id` | Stable line id for `PATCH /budget/period/{year}/{month}/lines/{line_id}` until the web UI replaces the plan |
+| `items[].allocation_tier` | `fixed` or `disposable` |
 
 ### Notes
 
@@ -425,7 +429,7 @@ curl -s "https://budgethq.andrewallkin.com/api/external/transactions?category=re
 - Hidden rows are excluded by default — pass `include_hidden=true` to see them, or `hidden_only=true` to audit only hidden rows. `hidden_count` is the number of hidden rows matching the same non-hidden filters.
 - `filters_applied` reports the effective `include_transfers`, `include_hidden`, and `include_pending` values used for the response.
 - Pending charges are stored separately from posted rows. Default lists exclude `status=PENDING` unless `include_pending=true`.
-- Pass-through funding uses `link_type=pass_through` on income credits. GoalSave funding uses `funded_by_manual_account_id` / `funded_amount`. Splits appear as `splits[]` and `is_split`.
+- Pass-through funding uses `link_type=pass_through` on income credits. Savings funding uses `funded_by_manual_account_id` or `funded_by_investec_account_id` plus `funded_amount`. The primary spending account cannot be a funding source. Splits appear as `splits[]` and `is_split`.
 - `category` and `transaction_category` are different things: filter on `category` (BudgetHQ slug), display `transaction_category` only as bank context.
 
 ---
@@ -599,6 +603,19 @@ The updated transaction payload.
 
 - Hidden rows disappear from listings, Budget Analysis, and budget actuals (unless `include_hidden=true`), and stay hidden across every Investec sync.
 - Unhide with `hidden: false` or the **Show hidden** toggle in the Banking transactions list.
+
+---
+
+## `PATCH /transactions/{id}/funding`
+
+Mark a debit as funded from a manual GoalSave account or an Investec savings account (full-access key). Pass `manual_account_id` **or** `investec_account_id`, plus optional `funded_amount`. Passing both ids returns `400`. The primary spending account is rejected. Clearing both ids removes funding.
+
+```bash
+curl -s -X PATCH "https://budgethq.andrewallkin.com/api/external/transactions/1375/funding" \
+  -H "Authorization: Bearer bhq_YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"investec_account_id": 4, "funded_amount": 3143.60}'
+```
 
 ---
 
@@ -889,7 +906,7 @@ This figure never reads Investec available balance or overdraft.
 The API is deliberately scoped:
 
 - **No external delete** — the API cannot delete transactions (hide, not delete) or links to transactions. `DELETE` exists only for refund links.
-- **No budget writes** — budget income and line items are read-only here; edit them in the UI.
+- **Budget writes are limited** — a full-access key can set custom period dates and patch individual budget lines. Replacing a whole plan still happens in the UI.
 - **Rule CRUD is available** — `GET/POST /rules` and `PATCH/DELETE /rules/{id}` let a full-access key manage categorisation rules. `apply-rules` still executes them over history.
 - **Pending charges are stored** — `GET /pending-transactions` lists holds ingested by sync. On-demand Investec ingestion lives on the [External Investec API](external-investec-api.md) (`POST /sync`).
 - **Manual bank accounts have no transactions** — they are balance-only, so only Investec-linked accounts produce rows here.

@@ -259,11 +259,15 @@ async def update_period_dates(
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(database.get_db),
 ):
+    return apply_period_dates(db, current_user, year, month, data.period_start_date, data.period_end_date)
+
+
+def apply_period_dates(db: Session, user: models.User, year: int, month: int, start_raw: str, end_raw: str) -> dict:
     from datetime import datetime as dt
 
     try:
-        start = dt.strptime(data.period_start_date, "%Y-%m-%d").date()
-        end = dt.strptime(data.period_end_date, "%Y-%m-%d").date()
+        start = dt.strptime(start_raw, "%Y-%m-%d").date()
+        end = dt.strptime(end_raw, "%Y-%m-%d").date()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Dates must be YYYY-MM-DD") from exc
     if start > end:
@@ -273,15 +277,15 @@ async def update_period_dates(
 
     prev_year, prev_month = adjacent_period(year, month, -1)
     next_year, next_month = adjacent_period(year, month, 1)
-    prev_start, prev_end = resolve_period_dates(db, current_user, prev_year, prev_month)
-    next_start, next_end = resolve_period_dates(db, current_user, next_year, next_month)
+    prev_start, prev_end = resolve_period_dates(db, user, prev_year, prev_month)
+    next_start, next_end = resolve_period_dates(db, user, next_year, next_month)
     if periods_overlap(start, end, prev_start, prev_end) or periods_overlap(start, end, next_start, next_end):
         raise HTTPException(status_code=400, detail="Custom period dates overlap an adjacent budget period")
 
     budget = (
         db.query(models.Budget)
         .filter(
-            models.Budget.user_id == current_user.id,
+            models.Budget.user_id == user.id,
             models.Budget.period_end_year == year,
             models.Budget.period_end_month == month,
         )
@@ -289,7 +293,7 @@ async def update_period_dates(
     )
     if budget is None:
         budget = models.Budget(
-            user_id=current_user.id,
+            user_id=user.id,
             period_end_year=year,
             period_end_month=month,
             salary=0,
@@ -299,6 +303,114 @@ async def update_period_dates(
     budget.period_end_date = end
     db.commit()
     return {"from_date": start.isoformat(), "to_date": end.isoformat(), "year": year, "month": month}
+
+
+def _ensure_saved_plan(db: Session, user: models.User, year: int, month: int) -> models.Budget:
+    budget = (
+        db.query(models.Budget)
+        .filter(
+            models.Budget.user_id == user.id,
+            models.Budget.period_end_year == year,
+            models.Budget.period_end_month == month,
+        )
+        .first()
+    )
+    if budget is not None:
+        return budget
+    plan = load_resolved_plan(db, user, year, month)
+    budget = models.Budget(
+        user_id=user.id,
+        salary=plan.legacy_salary or 0,
+        budget_period_start_day=plan.start_day,
+        period_end_year=year,
+        period_end_month=month,
+    )
+    db.add(budget)
+    db.flush()
+    for line in plan.lines:
+        db.add(
+            models.BudgetCategory(
+                budget_id=budget.id,
+                type=line.type,
+                name=line.name,
+                amount=line.amount,
+                transaction_category=line.transaction_category,
+                excluded=bool(line.excluded),
+                allocation_tier=getattr(line, "allocation_tier", None) or "disposable",
+            )
+        )
+    db.flush()
+    return budget
+
+
+def update_budget_line(db: Session, user: models.User, year: int, month: int, line_id: int, payload: dict) -> dict:
+    plan = load_resolved_plan(db, user, year, month)
+    source_line = next((line for line in plan.lines if line.id == line_id), None)
+    if source_line is None:
+        raise HTTPException(status_code=404, detail="Budget line not found")
+    budget = _ensure_saved_plan(db, user, year, month)
+    line = (
+        db.query(models.BudgetCategory)
+        .filter(models.BudgetCategory.id == line_id, models.BudgetCategory.budget_id == budget.id)
+        .first()
+    )
+    if line is None:
+        line = (
+            db.query(models.BudgetCategory)
+            .filter(
+                models.BudgetCategory.budget_id == budget.id,
+                models.BudgetCategory.type == source_line.type,
+                models.BudgetCategory.name == source_line.name,
+                models.BudgetCategory.transaction_category == source_line.transaction_category,
+            )
+            .first()
+        )
+    if line is None:
+        raise HTTPException(status_code=404, detail="Budget line not found")
+    if "allocation_tier" in payload:
+        tier = payload.get("allocation_tier")
+        if tier not in ("fixed", "disposable"):
+            raise HTTPException(status_code=400, detail="allocation_tier must be fixed or disposable")
+        line.allocation_tier = tier
+    if "amount" in payload:
+        line.amount = float(payload.get("amount") or 0)
+    if "excluded" in payload:
+        line.excluded = bool(payload.get("excluded"))
+    if "transaction_category" in payload:
+        line.transaction_category = _normalize_category(payload.get("transaction_category"))
+    if "name" in payload and payload.get("name"):
+        line.name = payload.get("name")
+    db.commit()
+    db.refresh(line)
+    return {
+        "id": line.id,
+        "type": line.type,
+        "name": line.name,
+        "amount": line.amount or 0.0,
+        "transaction_category": line.transaction_category or "uncategorized",
+        "excluded": bool(line.excluded),
+        "allocation_tier": line.allocation_tier or "disposable",
+    }
+
+
+def clear_period_dates(db: Session, user: models.User, year: int, month: int) -> dict:
+    from ..budget_period import resolve_period_dates
+
+    budget = (
+        db.query(models.Budget)
+        .filter(
+            models.Budget.user_id == user.id,
+            models.Budget.period_end_year == year,
+            models.Budget.period_end_month == month,
+        )
+        .first()
+    )
+    if budget is not None:
+        budget.period_start_date = None
+        budget.period_end_date = None
+        db.commit()
+    from_date, to_date = resolve_period_dates(db, user, year, month)
+    return {"from_date": from_date.isoformat(), "to_date": to_date.isoformat(), "year": year, "month": month, "custom": False}
 
 
 @router.get("/safe-to-spend")

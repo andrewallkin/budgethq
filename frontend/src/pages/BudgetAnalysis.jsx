@@ -705,14 +705,14 @@ export default function BudgetAnalysis() {
                             </thead>
                             <tbody className={paperDivider}>
                                 {visibleRows.filter((row) => (summary.categoryTier?.[row.key] || 'disposable') !== 'fixed').map(renderComparisonRow)}
-                                {visibleRows.some((row) => summary.categoryTier?.[row.key] === 'fixed') ? (
+                                {visibleRows.some((row) => ['fixed', 'mixed'].includes(summary.categoryTier?.[row.key])) ? (
                                     <tr>
                                         <td colSpan={5} className="bg-[var(--paper-canvas)] px-4 py-2 text-xs font-medium uppercase tracking-[0.12em] text-[var(--paper-muted)]">
                                             Fixed / committed
                                         </td>
                                     </tr>
                                 ) : null}
-                                {visibleRows.filter((row) => summary.categoryTier?.[row.key] === 'fixed').map(renderComparisonRow)}
+                                {visibleRows.filter((row) => ['fixed', 'mixed'].includes(summary.categoryTier?.[row.key])).map(renderComparisonRow)}
                             </tbody>
                         </table>
                     </div>

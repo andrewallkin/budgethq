@@ -61,6 +61,7 @@ def test_credit_and_debit_same_amount_are_distinct_fingerprints():
     assert assigned[0]["fingerprint"] != assigned[1]["fingerprint"]
     assert assigned[0]["occurrence_index"] == 1
     assert assigned[1]["occurrence_index"] == 1
+    assert assigned[0]["investec_uuid"] != assigned[1]["investec_uuid"]
 
 
 def _stored(**overrides):
@@ -93,3 +94,23 @@ def test_resync_of_same_running_balance_matches_existing_row():
     again = assign_occurrences([_txn(runningBalance=1000.0)])[0]
     matched = match_existing_transaction(again, [first], set(), "acc-1")
     assert matched is first
+
+
+def test_long_descriptions_sharing_first_50_chars_get_distinct_uuids():
+    prefix = "A" * 50
+    assigned = assign_occurrences(
+        [
+            _txn(description=prefix + " ONE", runningBalance=900),
+            _txn(description=prefix + " TWO", runningBalance=800),
+        ]
+    )
+    assert assigned[0]["investec_uuid"] != assigned[1]["investec_uuid"]
+
+
+def test_stored_debit_is_not_matched_to_incoming_credit():
+    debit = _stored(description="TRANSFER", amount=500.0, running_balance=None)
+    credit = assign_occurrences(
+        [_txn(type="CREDIT", description="TRANSFER", amount=500.0, runningBalance=None)]
+    )[0]
+    matched = match_existing_transaction(credit, [debit], set(), "acc-1")
+    assert matched is None
