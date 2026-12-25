@@ -81,9 +81,12 @@ def _stored(**overrides):
     return SimpleNamespace(**values)
 
 
-def test_later_identical_charge_with_new_running_balance_is_not_collapsed():
-    first = _stored()
-    later = assign_occurrences([_txn(runningBalance=800.0)])[0]
+def test_non_legacy_row_with_new_running_balance_is_not_collapsed():
+    # A row that already carries a native uuid is not legacy: a drift guard
+    # must still prevent a genuine second occurrence from being collapsed onto
+    # it when the feed's native uuid differs.
+    first = _stored(investec_native_uuid="stored-native-uuid")
+    later = assign_occurrences([_txn(runningBalance=800.0, uuid="feed-native-uuid")])[0]
     matched = match_existing_transaction(later, [first], set(), "acc-1")
     assert matched is None
     assert next_occurrence_index([first], later["fingerprint"], "acc-1") == 2
@@ -139,7 +142,9 @@ def test_stored_row_with_different_native_uuid_is_not_matched():
         running_balance=1000.0,
         investec_native_uuid="other-native-uuid",
     )
-    again = assign_occurrences([_txn(runningBalance=1000.0, uuid="feed-native-uuid")])[0]
+    # Drifted balance so only the drift guard can decide; the row has a
+    # native uuid, so the legacy relaxation must not apply.
+    again = assign_occurrences([_txn(runningBalance=800.0, uuid="feed-native-uuid")])[0]
     matched = match_existing_transaction(again, [stored], set(), "acc-1")
     assert matched is None
 
