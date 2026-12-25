@@ -18,7 +18,7 @@ from ..investec_movement_text import normalize_amount, render_bubble
 from ..investec_service import InvestecService
 from ..investec_sync import sync_status_for_user, sync_user_transactions_now
 from ..telegram_connection import telegram_failure_text
-from ..utils import decrypt_api_key
+from ..utils import decrypt_api_key, get_sast_now
 
 MOVEMENT_TTL_MINUTES = 15
 TELEGRAM_HTTP_TIMEOUT_SECONDS = 30
@@ -122,7 +122,7 @@ def _resolve_sync_range(body: ExternalSyncRequest) -> tuple[Optional[str], Optio
         raise HTTPException(status_code=400, detail="Pass either months or from_date/to_date, not both")
     if body.months is None and not body.from_date and not body.to_date:
         return None, None
-    today = datetime.utcnow().date()
+    today = get_sast_now().date()
     if body.months is not None:
         if not 1 <= int(body.months) <= 12:
             raise HTTPException(status_code=400, detail="months must be between 1 and 12")

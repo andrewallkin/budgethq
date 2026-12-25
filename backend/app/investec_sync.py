@@ -11,12 +11,14 @@ from . import rule_matching
 from .database import SessionLocal
 from .investec_service import InvestecService
 from .investec_transaction_identity import (
+    _running_balance,
     assign_occurrences,
     disambiguated_occurrence_uuid,
     legacy_transaction_uuid,
     match_existing_transaction,
     next_occurrence_index,
     resolve_insert_uuid,
+    stored_base_fingerprint,
 )
 from .pending_transactions import apply_pending_annotations_to_posted, upsert_pending_rows
 from .transaction_categorizer import TransactionCategorizer
@@ -473,6 +475,7 @@ def _sync_historical_transactions_locked(db, user, months, service, accounts) ->
     from_date = to_date - timedelta(days=30 * months)
     total_new = 0
     total_categorized = 0
+    total_skipped = 0
 
     for account in accounts:
         try:
@@ -498,12 +501,13 @@ def _sync_historical_transactions_locked(db, user, months, service, accounts) ->
                 include_pending=True
             )
 
-            new_count, categorized_count, _skipped = _ingest_posted_transactions(
+            new_count, categorized_count, skipped = _ingest_posted_transactions(
                 db, user, account, api_transactions, valid_rules
             )
             upsert_pending_rows(db, user, account, pending_transactions)
             total_new += new_count
             total_categorized += categorized_count
+            total_skipped += skipped
 
             # Update account last synced timestamp
             account.last_synced = get_sast_now()
@@ -527,13 +531,15 @@ def _sync_historical_transactions_locked(db, user, months, service, accounts) ->
             "user_id": user.id,
             "new_count": total_new,
             "categorized_count": total_categorized,
+            "skipped_collisions": total_skipped,
         },
     )
 
     return {
         'accounts_processed': len(accounts),
         'new_transactions': total_new,
-        'categorized': total_categorized
+        'categorized': total_categorized,
+        'skipped_collisions': total_skipped,
     }
 
 
@@ -556,6 +562,36 @@ def _backfill_identity(existing: models.BankTransaction, assigned: dict) -> None
         existing.investec_posted_order = assigned["posted_order"]
     if not existing.occurrence_index:
         existing.occurrence_index = assigned["occurrence_index"]
+    # Keep the stored running balance current so the exact-balance lookups keep
+    # working even after Investec recalculates it.
+    running = _running_balance(assigned["api_txn"].get("runningBalance"))
+    stored = _running_balance(getattr(existing, "running_balance", None))
+    if running is not None and (stored is None or abs(stored - running) >= 0.001):
+        existing.running_balance = running
+
+
+def _warn_if_legacy_row_unclaimed(existing_rows, claimed_ids: set[int], assigned: dict, account, api_txn: dict) -> None:
+    """Safety net: flag a possible duplicate before inserting occurrence >= 2
+    while an unclaimed legacy row with the same fingerprint is still unmatched."""
+    if assigned.get("occurrence_index", 1) < 2:
+        return
+    for row in existing_rows:
+        if getattr(row, "id", None) in claimed_ids:
+            continue
+        if getattr(row, "investec_native_uuid", None) is not None:
+            continue
+        if stored_base_fingerprint(account.investec_account_id, row) == assigned["fingerprint"]:
+            logger.warning(
+                "Inserting occurrence %s while unclaimed legacy row with same fingerprint remains unmatched: "
+                "stored_row_id=%s new date=%s amount=%s type=%s description=%s",
+                assigned["occurrence_index"],
+                getattr(row, "id", None),
+                api_txn.get("transactionDate"),
+                api_txn.get("amount"),
+                api_txn.get("type"),
+                api_txn.get("description"),
+            )
+            return
 
 
 def _ingest_posted_transactions(db: Session, user, account, api_transactions, valid_rules):
@@ -580,6 +616,7 @@ def _ingest_posted_transactions(db: Session, user, account, api_transactions, va
         occurrence_index = next_occurrence_index(
             existing_rows, assigned["fingerprint"], account.investec_account_id
         )
+        _warn_if_legacy_row_unclaimed(existing_rows, claimed_ids, assigned, account, api_txn)
         investec_uuid = resolve_insert_uuid(
             api_txn,
             occurrence_index,
@@ -618,8 +655,10 @@ def _ingest_posted_transactions(db: Session, user, account, api_transactions, va
                 break
             except IntegrityError:
                 sp.rollback()
-                if attempt == 0:
-                    new_txn.investec_uuid = disambiguated_occurrence_uuid(api_txn, occurrence_index)
+                if attempt < 2:
+                    new_txn.investec_uuid = disambiguated_occurrence_uuid(
+                        api_txn, occurrence_index, salt=attempt + 1
+                    )
                     reserved_uuids.add(new_txn.investec_uuid)
                     continue
                 skipped_collisions += 1
