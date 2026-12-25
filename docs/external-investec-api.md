@@ -85,10 +85,12 @@ These endpoints ingest Investec data into BudgetHQ. They are separate from the l
 
 | Method | Path | Key | Purpose |
 |--------|------|-----|---------|
-| `POST` | `/sync` | full-access | Sync accounts (optional) and posted/pending transactions. Optional body: `{ "account_ids": [1], "include_balances": true }` |
+| `POST` | `/sync` | full-access | Sync accounts (optional) and posted/pending transactions. Optional body: `{ "account_ids": [1], "include_balances": true, "from_date": "2026-07-01", "to_date": "2026-12-25" }` or `{ "months": 6 }` |
 | `GET` | `/sync/status` | read-only | Per-account `last_synced` and `balance_updated_at` |
 
 `POST /sync` enforces a 60-second per-user cooldown and a single-flight lock. A second call inside that window returns `429` with `Retry-After` and does not call Investec.
+
+Without a date range, sync uses the normal recent window (`last_synced` minus 1 day, or 180 days on first sync). `from_date`/`to_date` (`YYYY-MM-DD`) or `months` (1–12) fetch that range for backfills. Invalid, reversed, future, or longer-than-12-month ranges return `400`. Each account result includes `new_transactions`, `categorized`, and `skipped_collisions`.
 
 ---
 

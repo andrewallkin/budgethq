@@ -75,7 +75,9 @@ def find_link_candidates(db: Session, user_id: int, credit_id: int) -> list[dict
 
     candidates = []
     for debit in debits:
-        debit_remaining = abs(debit.amount) - linked_by_debit.get(debit.id, 0.0)
+        from .transaction_links import goalsave_funded_amount
+
+        debit_remaining = abs(debit.amount) - linked_by_debit.get(debit.id, 0.0) - goalsave_funded_amount(debit)
         if debit_remaining <= 1e-9:
             continue
         ratio = _description_ratio(credit.description, debit.description)

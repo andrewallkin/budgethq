@@ -72,8 +72,8 @@ class TestBudgetSummary:
 
         with patch("app.routers.external_budget.monthly_budget_income_for_user", return_value=None), \
              patch("app.routers.external_budget.load_resolved_plan", return_value=plan), \
-             patch("app.routers.external_budget.get_current_period",
-                   return_value=(date(2026, 9, 22), date(2026, 10, 21))):
+             patch("app.routers.external_budget.get_current_period_for_user",
+                   return_value=(date(2026, 9, 22), date(2026, 10, 21), 2026, 10)):
             client = _make_client(MagicMock(), user=user)
             response = client.get("/api/external/budget/summary")
 
@@ -97,8 +97,8 @@ class TestBudgetSummary:
 
         with patch("app.routers.external_budget.monthly_budget_income_for_user", return_value=income), \
              patch("app.routers.external_budget.load_resolved_plan", return_value=plan), \
-             patch("app.routers.external_budget.get_current_period",
-                   return_value=(date(2026, 9, 22), date(2026, 10, 21))):
+             patch("app.routers.external_budget.get_current_period_for_user",
+                   return_value=(date(2026, 9, 22), date(2026, 10, 21), 2026, 10)):
             client = _make_client(MagicMock(), user=user)
             response = client.get("/api/external/budget/summary")
 

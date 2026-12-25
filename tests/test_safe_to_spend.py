@@ -26,8 +26,11 @@ def test_safe_to_spend_subtracts_pending_disposable_and_ignores_hidden():
         "fixed": {"budgeted": 8000.0, "spent": 5000.0, "remaining": 3000.0},
     }
     with patch("app.transaction_budget_summary.build_budget_comparison", return_value=summary), patch(
-        "app.transaction_budget_summary._category_tiers",
-        return_value={"dining_takeaways": "disposable", "bills": "fixed"},
+        "app.transaction_budget_summary._category_tier_shares",
+        return_value={
+            "dining_takeaways": {"disposable": 1.0, "fixed": 0.0},
+            "bills": {"disposable": 0.0, "fixed": 1.0},
+        },
     ):
         payload = build_safe_to_spend(
             MagicMock(),
@@ -45,8 +48,8 @@ def test_safe_to_spend_subtracts_pending_disposable_and_ignores_hidden():
 
 def test_safe_to_spend_without_budget_does_not_go_negative():
     with patch("app.transaction_budget_summary.build_budget_comparison", return_value=None), patch(
-        "app.transaction_budget_summary._category_tiers",
-        return_value={"dining_takeaways": "disposable"},
+        "app.transaction_budget_summary._category_tier_shares",
+        return_value={"dining_takeaways": {"disposable": 1.0, "fixed": 0.0}},
     ):
         payload = build_safe_to_spend(MagicMock(), 1, [], [_Txn()], 2026, 12)
     assert payload["budget_available"] is False

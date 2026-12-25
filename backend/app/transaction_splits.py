@@ -49,6 +49,12 @@ def replace_splits(db: Session, user_id: int, transaction_id: int, splits: list[
             raise HTTPException(status_code=400, detail="Each split needs a valid category")
         total += amount
         funded_id = item.get("funded_by_manual_account_id")
+        investec_funded_id = item.get("funded_by_investec_account_id")
+        if funded_id and investec_funded_id:
+            raise HTTPException(
+                status_code=400,
+                detail="A split can be funded by a manual account or an Investec account, not both",
+            )
         if funded_id:
             account = (
                 db.query(models.ManualBankAccount)
@@ -62,6 +68,22 @@ def replace_splits(db: Session, user_id: int, transaction_id: int, splits: list[
                 raise HTTPException(status_code=404, detail="Manual account not found")
             if getattr(account, "is_archived", False):
                 raise HTTPException(status_code=400, detail="Archived manual accounts cannot fund transactions")
+        if investec_funded_id:
+            investec_account = (
+                db.query(models.InvestecAccount)
+                .filter(
+                    models.InvestecAccount.id == investec_funded_id,
+                    models.InvestecAccount.user_id == user_id,
+                )
+                .first()
+            )
+            if not investec_account:
+                raise HTTPException(status_code=404, detail="Investec account not found")
+            if getattr(investec_account, "is_primary", False):
+                raise HTTPException(
+                    status_code=400,
+                    detail="The primary spending account cannot fund transactions",
+                )
         cleaned.append(item | {"amount": amount, "category": category})
     if abs(total - abs(txn.amount or 0)) > 0.01:
         raise HTTPException(status_code=400, detail="Split amounts must sum to the transaction amount")
@@ -78,6 +100,7 @@ def replace_splits(db: Session, user_id: int, transaction_id: int, splits: list[
             amount=item["amount"],
             category=item["category"],
             funded_by_manual_account_id=item.get("funded_by_manual_account_id"),
+            funded_by_investec_account_id=item.get("funded_by_investec_account_id"),
             note=item.get("note"),
             created_at=get_sast_now(),
         )
@@ -93,6 +116,7 @@ def serialize_split(row: models.TransactionSplit) -> dict:
         "amount": row.amount,
         "category": row.category,
         "funded_by_manual_account_id": row.funded_by_manual_account_id,
+        "funded_by_investec_account_id": getattr(row, "funded_by_investec_account_id", None),
         "note": row.note,
     }
 

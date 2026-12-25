@@ -118,6 +118,7 @@ class TransactionSplitResponse(BaseModel):
     amount: float
     category: str
     funded_by_manual_account_id: Optional[int] = None
+    funded_by_investec_account_id: Optional[int] = None
     note: Optional[str] = None
 
 
@@ -136,6 +137,8 @@ class TransactionResponse(BaseModel):
     hidden: bool = False
     funded_by_manual_account_id: Optional[int] = None
     funded_by_manual_account_name: Optional[str] = None
+    funded_by_investec_account_id: Optional[int] = None
+    funded_by_investec_account_name: Optional[str] = None
     funded_amount: Optional[float] = None
     budget_period_override: Optional[str] = None
     category_source: Optional[str] = None
@@ -172,6 +175,7 @@ class TransactionUpdate(BaseModel):
     category: Optional[str] = Field(None, description="One of: salary, side_income, investment_income, reimbursements, other_income, groceries, household_home, dining_takeaways, shopping_clothing, travel_accommodation, entertainment, health_wellness, bills, subscriptions, transport, savings, loan_repayment, irregular, refund, transfers, or empty string for uncategorized")
     hidden: Optional[bool] = Field(None, description="Set true to hide this transaction from budgets and listings, false to unhide. Omitted leaves the flag untouched.")
     funded_by_manual_account_id: Optional[int] = None
+    funded_by_investec_account_id: Optional[int] = None
     funded_amount: Optional[float] = None
     budget_period_override: Optional[str] = None
     note: Optional[str] = None
@@ -619,6 +623,7 @@ def serialize_transaction(
     links_by_credit: Optional[Dict[int, List[models.TransactionLink]]] = None,
     splits: Optional[list] = None,
     funded_by_manual_account_name: Optional[str] = None,
+    funded_by_investec_account_name: Optional[str] = None,
 ) -> TransactionResponse:
     linked_credits: List[LinkedTransactionSummaryResponse] = []
     linked_debits: List[LinkedTransactionSummaryResponse] = []
@@ -660,6 +665,8 @@ def serialize_transaction(
         hidden=transaction.hidden,
         funded_by_manual_account_id=getattr(transaction, "funded_by_manual_account_id", None),
         funded_by_manual_account_name=funded_by_manual_account_name,
+        funded_by_investec_account_id=getattr(transaction, "funded_by_investec_account_id", None),
+        funded_by_investec_account_name=funded_by_investec_account_name,
         funded_amount=getattr(transaction, "funded_amount", None),
         budget_period_override=getattr(transaction, "budget_period_override", None),
         category_source=getattr(transaction, "category_source", None),
@@ -692,6 +699,12 @@ def serialize_transactions(db: Session, user_id: int, transactions: List[models.
         account.id: account.name
         for account in db.query(models.ManualBankAccount).filter(models.ManualBankAccount.user_id == user_id).all()
     }
+    from ..transaction_query import account_display_name
+
+    investec_names = {
+        account.id: account_display_name(account)
+        for account in db.query(models.InvestecAccount).filter(models.InvestecAccount.user_id == user_id).all()
+    }
     return [
         serialize_transaction(
             txn,
@@ -699,6 +712,7 @@ def serialize_transactions(db: Session, user_id: int, transactions: List[models.
             link_by_credit,
             splits=[serialize_split(row) for row in splits_by_txn.get(txn.id, [])],
             funded_by_manual_account_name=account_names.get(getattr(txn, "funded_by_manual_account_id", None)),
+            funded_by_investec_account_name=investec_names.get(getattr(txn, "funded_by_investec_account_id", None)),
         )
         for txn in transactions
     ]
@@ -1138,13 +1152,38 @@ async def update_transaction(
             db, current_user.id, transaction_id, bool(update.hidden)
         )
 
-    if "funded_by_manual_account_id" in provided_fields or "funded_amount" in provided_fields:
+    if (
+        "funded_by_manual_account_id" in provided_fields
+        or "funded_by_investec_account_id" in provided_fields
+        or "funded_amount" in provided_fields
+    ):
+        existing = db.query(models.BankTransaction).filter(
+            models.BankTransaction.id == transaction_id,
+            models.BankTransaction.user_id == current_user.id,
+        ).first()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Transaction not found")
+        manual_id = (
+            update.funded_by_manual_account_id
+            if "funded_by_manual_account_id" in provided_fields
+            else getattr(existing, "funded_by_manual_account_id", None)
+        )
+        investec_id = (
+            update.funded_by_investec_account_id
+            if "funded_by_investec_account_id" in provided_fields
+            else getattr(existing, "funded_by_investec_account_id", None)
+        )
+        if "funded_by_manual_account_id" in provided_fields and update.funded_by_manual_account_id:
+            investec_id = None
+        if "funded_by_investec_account_id" in provided_fields and update.funded_by_investec_account_id:
+            manual_id = None
         set_transaction_funding(
             db,
             current_user.id,
             transaction_id,
-            update.funded_by_manual_account_id,
+            manual_id,
             update.funded_amount,
+            investec_id,
         )
 
     if "budget_period_override" in provided_fields:
@@ -1191,6 +1230,7 @@ async def update_transaction(
         "category" in provided_fields
         or "hidden" in provided_fields
         or "funded_by_manual_account_id" in provided_fields
+        or "funded_by_investec_account_id" in provided_fields
         or "funded_amount" in provided_fields
         or "budget_period_override" in provided_fields
         or "note" in provided_fields

@@ -633,6 +633,9 @@ class BankTransaction(Base):
     funded_by_manual_account_id = Column(
         Integer, ForeignKey("manual_bank_accounts.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    funded_by_investec_account_id = Column(
+        Integer, ForeignKey("investec_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     funded_amount = Column(Float, nullable=True)
     note = Column(String(255), nullable=True)
     applied_rule_id = Column(Integer, ForeignKey("categorization_rules.id", ondelete="SET NULL"), nullable=True)
@@ -971,6 +974,7 @@ class PendingTransactionAnnotation(Base):
     pending_key = Column(String, nullable=False, index=True)
     category = Column(String, nullable=True)
     funded_by_manual_account_id = Column(Integer, ForeignKey("manual_bank_accounts.id", ondelete="SET NULL"), nullable=True)
+    funded_by_investec_account_id = Column(Integer, ForeignKey("investec_accounts.id", ondelete="SET NULL"), nullable=True)
     funded_amount = Column(Float, nullable=True)
     note = Column(String(255), nullable=True)
     matched_transaction_id = Column(Integer, ForeignKey("bank_transactions.id", ondelete="SET NULL"), nullable=True)
@@ -978,6 +982,8 @@ class PendingTransactionAnnotation(Base):
     first_seen_at = Column(DateTime, nullable=True)
     last_seen_at = Column(DateTime, nullable=True)
     dismissed_at = Column(DateTime, nullable=True)
+    transaction_date = Column(DateTime, nullable=True)
+    restored_at = Column(DateTime, nullable=True)
 
 
 class TransactionSplit(Base):
@@ -989,5 +995,6 @@ class TransactionSplit(Base):
     amount = Column(Float, nullable=False)
     category = Column(String, nullable=False)
     funded_by_manual_account_id = Column(Integer, ForeignKey("manual_bank_accounts.id", ondelete="SET NULL"), nullable=True)
+    funded_by_investec_account_id = Column(Integer, ForeignKey("investec_accounts.id", ondelete="SET NULL"), nullable=True)
     note = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=get_sast_now)

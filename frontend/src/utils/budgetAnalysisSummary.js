@@ -39,10 +39,14 @@ function isBudgetedCategory(monthly, category) {
 }
 
 function goalsaveFunded(txn) {
-    if (!txn?.funded_by_manual_account_id) return 0
+    if (!txn?.funded_by_manual_account_id && !txn?.funded_by_investec_account_id) return 0
     const gross = debitGross(txn)
     if (txn.funded_amount == null || txn.funded_amount === '') return gross
     return Math.min(gross, Math.max(0, Number(txn.funded_amount) || 0))
+}
+
+function splitIsFunded(split) {
+    return Boolean(split?.funded_by_manual_account_id || split?.funded_by_investec_account_id)
 }
 
 function countsTowardTotalSpent(txn, monthly) {
@@ -132,7 +136,7 @@ export function buildBudgetAnalysis(budget, transactions) {
             splits.forEach((split) => {
                 const amount = Math.abs(Number(split.amount) || 0)
                 const category = split.category || 'uncategorized'
-                if (split.funded_by_manual_account_id) {
+                if (splitIsFunded(split)) {
                     goalSaveFunded += amount
                     return
                 }
@@ -200,20 +204,42 @@ export function buildBudgetAnalysis(budget, transactions) {
 
     const available = budgeted + refunds + reimbursements + savingsFunding
     const items = [...(budget?.needs || []), ...(budget?.wants || []), ...(budget?.savings || [])]
-    const categoryTier = {}
+    const FIXED_DEFAULTS = new Set(['bills', 'subscriptions', 'savings', 'loan_repayment'])
+    const categoryAmounts = {}
     items.forEach((item) => {
         if (item.excluded) return
         const category = item.transaction_category || 'uncategorized'
-        const tier = item.allocation_tier || (item.type === 'savings' ? 'fixed' : 'disposable')
-        if (!categoryTier[category] || tier === 'fixed') categoryTier[category] = tier
+        const tier = item.allocation_tier || (item.type === 'savings' || FIXED_DEFAULTS.has(category) ? 'fixed' : 'disposable')
+        if (!categoryAmounts[category]) categoryAmounts[category] = { fixed: 0, disposable: 0 }
+        categoryAmounts[category][tier] += Number(item.amount) || 0
     })
-    const FIXED_DEFAULTS = new Set(['bills', 'subscriptions', 'savings', 'loan_repayment'])
-    const tierFor = (category) => categoryTier[category] || (FIXED_DEFAULTS.has(category) ? 'fixed' : 'disposable')
+    const sharesFor = (category) => {
+        const amounts = categoryAmounts[category]
+        if (!amounts || (amounts.fixed + amounts.disposable) <= EPSILON) {
+            return FIXED_DEFAULTS.has(category) ? { fixed: 1, disposable: 0 } : { fixed: 0, disposable: 1 }
+        }
+        const total = amounts.fixed + amounts.disposable
+        return { fixed: amounts.fixed / total, disposable: amounts.disposable / total }
+    }
+    const tierFor = (category) => {
+        const shares = sharesFor(category)
+        if (shares.fixed > 0 && shares.disposable > 0) return 'mixed'
+        return shares.fixed > 0 ? 'fixed' : 'disposable'
+    }
     let disposableBudgeted = 0
     let disposableSpent = 0
     let fixedBudgeted = 0
     let fixedSpent = 0
     EXPENSE_CATEGORIES.forEach((key) => {
+        const shares = sharesFor(key)
+        const amounts = categoryAmounts[key]
+        if (amounts && amounts.fixed > 0 && amounts.disposable > 0) {
+            fixedBudgeted += amounts.fixed
+            disposableBudgeted += amounts.disposable
+            fixedSpent += (netByCategory[key] || 0) * shares.fixed
+            disposableSpent += (netByCategory[key] || 0) * shares.disposable
+            return
+        }
         if (tierFor(key) === 'fixed') {
             fixedBudgeted += monthly[key] || 0
             fixedSpent += netByCategory[key] || 0

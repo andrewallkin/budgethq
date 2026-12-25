@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from .. import auth, database, models
-from ..budget_period import get_current_period, get_period_dates_for_end_month
+from ..budget_period import get_current_period_for_user
 from ..budget_plans import load_resolved_plan, start_day_for_user
 from ..external_transactions import (
     get_transaction,
@@ -95,10 +95,12 @@ async def get_external_budget_summary(
     db: Session = Depends(database.get_db),
 ):
     income = monthly_budget_income_for_user(db, current_user.id)
-    plan = load_resolved_plan(db, current_user)
+    from_date, to_date, year, month = get_current_period_for_user(db, current_user, date.today())
+    plan = load_resolved_plan(db, current_user, year, month)
 
     def _item(c) -> dict:
         return {
+            "id": getattr(c, "id", None),
             "type": c.type,
             "name": c.name,
             "amount": c.amount or 0.0,
@@ -128,8 +130,6 @@ async def get_external_budget_summary(
         income_skipped_additional = False
 
     start_day = plan.start_day or 1
-    # get_current_period(reference_date, start_day) — see budget_period.py:43
-    from_date, to_date = get_current_period(date.today(), start_day)
 
     included = [i for i in items if not i["excluded"]]
     excluded = [i for i in items if i["excluded"]]
@@ -169,8 +169,6 @@ async def get_external_budget_comparison(
 
         from_date, to_date = resolve_period_dates(db, current_user, year, month)
     else:
-        from ..budget_period import get_current_period_for_user
-
         from_date, to_date, year, month = get_current_period_for_user(db, current_user, date.today())
 
     transactions = build_transactions_query(
@@ -432,6 +430,7 @@ async def patch_external_transaction_funding(
         transaction_id,
         payload.get("manual_account_id"),
         payload.get("funded_amount"),
+        payload.get("investec_account_id"),
     )
     return await _serialized_after_mutation(db, current_user.id, transaction_id)
 
@@ -590,12 +589,61 @@ async def patch_external_transaction_period(
     return await _serialized_after_mutation(db, current_user.id, transaction_id)
 
 
+class ExternalPeriodDatesUpdate(BaseModel):
+    period_start_date: str
+    period_end_date: str
+
+
+@router.patch("/budget/period/{year}/{month}/dates")
+async def patch_external_period_dates(
+    year: int,
+    month: int,
+    data: ExternalPeriodDatesUpdate,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    from .budget import apply_period_dates
+
+    if not (2000 <= year <= 2100 and 1 <= month <= 12):
+        raise HTTPException(status_code=400, detail="period must be a valid end month")
+    return apply_period_dates(db, current_user, year, month, data.period_start_date, data.period_end_date)
+
+
+@router.delete("/budget/period/{year}/{month}/dates")
+async def delete_external_period_dates(
+    year: int,
+    month: int,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    from .budget import clear_period_dates
+
+    if not (2000 <= year <= 2100 and 1 <= month <= 12):
+        raise HTTPException(status_code=400, detail="period must be a valid end month")
+    return clear_period_dates(db, current_user, year, month)
+
+
+@router.patch("/budget/period/{year}/{month}/lines/{line_id}")
+async def patch_external_budget_line(
+    year: int,
+    month: int,
+    line_id: int,
+    body: dict,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    from .budget import update_budget_line
+
+    if not (2000 <= year <= 2100 and 1 <= month <= 12):
+        raise HTTPException(status_code=400, detail="period must be a valid end month")
+    return update_budget_line(db, current_user, year, month, line_id, body or {})
+
+
 @router.get("/budget/safe-to-spend")
 async def get_external_safe_to_spend(
     current_user: models.User = Depends(auth.get_user_from_external_api_key),
     db: Session = Depends(database.get_db),
 ):
-    from ..budget_period import get_current_period_for_user
     from ..pending_transactions import list_pending_annotations
     from ..transaction_budget_summary import build_safe_to_spend
 

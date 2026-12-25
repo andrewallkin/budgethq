@@ -169,8 +169,18 @@ def apply_linked_offsets_to_spending(
     return adjusted
 
 
+def split_is_funded(split) -> bool:
+    return bool(
+        getattr(split, "funded_by_manual_account_id", None)
+        or getattr(split, "funded_by_investec_account_id", None)
+    )
+
+
 def goalsave_funded_amount(debit) -> float:
-    if not getattr(debit, "funded_by_manual_account_id", None):
+    if not (
+        getattr(debit, "funded_by_manual_account_id", None)
+        or getattr(debit, "funded_by_investec_account_id", None)
+    ):
         return 0.0
     funded = getattr(debit, "funded_amount", None)
     gross = abs(getattr(debit, "amount", 0.0) or 0.0)
@@ -264,7 +274,7 @@ def create_transaction_link(
         credit_amount=credit.amount,
         debit_amount=debit.amount,
         credit_already_linked=sum(link.amount for link in existing_credit_links),
-        debit_already_linked=sum(row[0] for row in existing_debit_total),
+        debit_already_linked=sum(row[0] for row in existing_debit_total) + goalsave_funded_amount(debit),
         requested=amount,
     )
 
