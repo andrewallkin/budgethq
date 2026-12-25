@@ -169,6 +169,21 @@ def resolve_insert_uuid(
         salt += 1
 
 
+def _is_unambiguous_legacy_match(assigned: dict, row, family) -> bool:
+    """Legacy rows predate occurrence-identity columns, so runningBalance drift
+    (Investec recalculates it after a row was first synced) must not reject the
+    only stored copy of a payment. Only relax when the match is unambiguous:
+    the feed contains exactly one occurrence of the fingerprint and there is
+    exactly one candidate stored row."""
+    if assigned.get("occurrence_index", 1) != 1:
+        return False
+    if getattr(row, "investec_native_uuid", None) is not None:
+        return False
+    if getattr(row, "investec_posted_order", None) is not None:
+        return False
+    return len(family) == 1
+
+
 def match_existing_transaction(assigned: dict, existing_rows, claimed_ids: set[int], account_investec_id: str):
     """Match an API occurrence to a stored row without collapsing a later duplicate."""
     api_txn = assigned["api_txn"]
@@ -216,6 +231,11 @@ def match_existing_transaction(assigned: dict, existing_rows, claimed_ids: set[i
             continue
         row_running = _running_balance(getattr(row, "running_balance", None))
         if running is not None and row_running is not None and abs(row_running - running) >= 0.001:
+            # Legacy rows (no native uuid, no posted order) whose running balance
+            # Investec recalculated since they were synced are still the same
+            # payment when the match is unambiguous. Do not re-insert them.
+            if _is_unambiguous_legacy_match(assigned, row, family):
+                return row
             continue
         return row
     return None

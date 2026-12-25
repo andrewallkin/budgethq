@@ -244,6 +244,11 @@ def _apply_pending_funding(db, user_id: int, annotation, payload: dict) -> None:
         if has_investec
         else getattr(annotation, "funded_by_investec_account_id", None)
     )
+    if has_manual and has_investec and payload.get("funded_by_manual_account_id") and payload.get("funded_by_investec_account_id"):
+        raise HTTPException(
+            status_code=400,
+            detail="Pass either funded_by_manual_account_id or funded_by_investec_account_id, not both",
+        )
     if has_manual and manual_id:
         investec_id = None
     if has_investec and investec_id:
@@ -359,6 +364,9 @@ def _expire_missing_or_stale(db: Session, user, account, seen_keys: set[str]) ->
         missing = annotation.pending_key not in seen_keys
         if stale or missing:
             annotation.status = "expired"
+            # Clear restored_at so a hold that later reappears in the feed is
+            # treated consistently with its expired status, not resurrected.
+            annotation.restored_at = None
             if pending_row is not None:
                 db.delete(pending_row)
 

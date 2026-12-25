@@ -114,3 +114,46 @@ def test_stored_debit_is_not_matched_to_incoming_credit():
     )[0]
     matched = match_existing_transaction(credit, [debit], set(), "acc-1")
     assert matched is None
+
+
+def test_legacy_row_with_drifted_running_balance_is_matched_when_feed_has_one_occurrence():
+    legacy = _stored(running_balance=1000.0)
+    again = assign_occurrences([_txn(runningBalance=-541.03, uuid="39128202612230002725", postedOrder=42)])[0]
+    matched = match_existing_transaction(again, [legacy], set(), "acc-1")
+    assert matched is legacy
+
+
+def test_legacy_row_drift_with_two_feed_occurrences_first_matches_second_is_new():
+    legacy = _stored(running_balance=1000.0)
+    assigned = assign_occurrences([_txn(runningBalance=800.0), _txn(runningBalance=600.0)])
+    first = match_existing_transaction(assigned[0], [legacy], set(), "acc-1")
+    assert first is legacy
+    claimed = {legacy.id}
+    second = match_existing_transaction(assigned[1], [legacy], claimed, "acc-1")
+    assert second is None
+    assert next_occurrence_index([legacy], assigned[1]["fingerprint"], "acc-1") == 2
+
+
+def test_stored_row_with_different_native_uuid_is_not_matched():
+    stored = _stored(
+        running_balance=1000.0,
+        investec_native_uuid="other-native-uuid",
+    )
+    again = assign_occurrences([_txn(runningBalance=1000.0, uuid="feed-native-uuid")])[0]
+    matched = match_existing_transaction(again, [stored], set(), "acc-1")
+    assert matched is None
+
+
+def test_legacy_row_drift_not_matched_when_another_same_fingerprint_row_exists():
+    legacy = _stored(id=1, running_balance=1000.0)
+    newer = _stored(
+        id=2,
+        running_balance=800.0,
+        investec_native_uuid="other-native-uuid",
+        investec_posted_order=10,
+    )
+    again = assign_occurrences([_txn(runningBalance=-541.03, uuid="native-1", postedOrder=42)])[0]
+    matched = match_existing_transaction(again, [legacy, newer], set(), "acc-1")
+    # Two stored rows share the fingerprint, so the legacy row is ambiguous and
+    # must not be collapsed onto this feed occurrence despite the drift.
+    assert matched is None

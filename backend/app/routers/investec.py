@@ -1173,6 +1173,16 @@ async def update_transaction(
             if "funded_by_investec_account_id" in provided_fields
             else getattr(existing, "funded_by_investec_account_id", None)
         )
+        if (
+            "funded_by_manual_account_id" in provided_fields
+            and "funded_by_investec_account_id" in provided_fields
+            and update.funded_by_manual_account_id
+            and update.funded_by_investec_account_id
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Pass either funded_by_manual_account_id or funded_by_investec_account_id, not both",
+            )
         if "funded_by_manual_account_id" in provided_fields and update.funded_by_manual_account_id:
             investec_id = None
         if "funded_by_investec_account_id" in provided_fields and update.funded_by_investec_account_id:
