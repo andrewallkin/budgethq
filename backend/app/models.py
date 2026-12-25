@@ -560,7 +560,12 @@ class InvestecAccount(Base):
 
     # Relationships
     owner = relationship("User", back_populates="investec_accounts", foreign_keys=[user_id])
-    transactions = relationship("BankTransaction", back_populates="account", cascade="all, delete-orphan")
+    transactions = relationship(
+        "BankTransaction",
+        back_populates="account",
+        cascade="all, delete-orphan",
+        foreign_keys="BankTransaction.account_id",
+    )
 
 
 class InvestecMovement(Base):
@@ -648,7 +653,11 @@ class BankTransaction(Base):
 
     # Relationships
     owner = relationship("User", back_populates="bank_transactions")
-    account = relationship("InvestecAccount", back_populates="transactions")
+    account = relationship(
+        "InvestecAccount",
+        back_populates="transactions",
+        foreign_keys=[account_id],
+    )
 
     __table_args__ = (
         UniqueConstraint("user_id", "investec_native_uuid", name="uq_bank_transactions_user_native_uuid"),
