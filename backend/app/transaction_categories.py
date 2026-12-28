@@ -19,7 +19,7 @@ VALID_TRANSACTION_CATEGORIES = [
     "salary", "side_income", "investment_income", "reimbursements", "other_income",
     "groceries", "household_home", "dining_takeaways", "shopping_clothing",
     "travel_accommodation", "entertainment", "health_wellness", "bills",
-    "subscriptions", "transport", "savings", "loan_repayment", "irregular", "refund", "transfers",
+    "subscriptions", "transport", "savings", "loan_repayment", "donations", "irregular", "refund", "transfers",
 ]
 
 _VALID_TRANSACTION_CATEGORIES_SET = set(VALID_TRANSACTION_CATEGORIES)
@@ -50,6 +50,7 @@ CATEGORY_LABELS = {
     "transport": "Transport",
     "savings": "Savings",
     "loan_repayment": "Loan Repayment",
+    "donations": "Donations",
     "irregular": "Irregular",
     "transfers": "Transfers",
     "uncategorized": "Uncategorized",
@@ -84,7 +85,8 @@ CATEGORY_DESCRIPTIONS = {
     "transport": "Getting around — fuel, Uber rides, parking, and tolls. Servicing, tyres, licence discs, and repairs belong in Irregular",
     "savings": "Money put to work for the future — TFSA, retirement annuity, unit trusts, and investment contributions",
     "loan_repayment": "Debt servicing — bond repayments, personal loans, and vehicle finance instalments",
-    "irregular": "Necessary costs that do not follow a monthly pattern — vehicle maintenance and repairs, yearly renewals, gifts, and other infrequent essentials. Assign this yourself; new transactions stay uncategorized until you do",
+    "donations": "Charitable giving: donations to charities, NGOs, fundraisers, sponsorships and religious giving. Gifts to people you know stay in Irregular",
+    "irregular": "Necessary costs that do not follow a monthly pattern — vehicle maintenance and repairs, yearly renewals, gifts to people you know, and other infrequent essentials. Assign this yourself; new transactions stay uncategorized until you do",
     "transfers": "Money movements between your own accounts",
     "uncategorized": "Not yet categorized",
 }
@@ -108,6 +110,7 @@ CATEGORY_EXAMPLES = {
     "transport": "Engen, Shell, Uber, Bolt, tolls",
     "savings": "TFSA, RA, unit trusts",
     "loan_repayment": "Home loan, vehicle finance",
+    "donations": "BackaBuddy, GivenGain, SPCA, Gift of the Givers, church giving",
     "irregular": "Car service, tyres, licence disc, yearly Google One, birthdays",
     "transfers": "FNB, Capitec, inter-account",
     "uncategorized": "—",
@@ -116,8 +119,8 @@ CATEGORY_EXAMPLES = {
 BUDGET_TRANSACTION_CATEGORIES = [
     "groceries", "household_home", "dining_takeaways", "shopping_clothing",
     "travel_accommodation", "entertainment", "health_wellness", "bills",
-    "subscriptions", "transport", "savings", "loan_repayment", "irregular",
-    "transfers", "uncategorized",
+    "subscriptions", "transport", "savings", "loan_repayment", "donations",
+    "irregular", "transfers", "uncategorized",
 ]
 
 BUDGET_LINKABLE_CATEGORIES = set(BUDGET_TRANSACTION_CATEGORIES)
