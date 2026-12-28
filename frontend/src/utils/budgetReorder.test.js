@@ -1,32 +1,32 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { moveItem, moveTo } from './budgetReorder.js'
+import { moveTo } from './budgetReorder.js'
 
 describe('budgetReorder helpers', () => {
-    it('moves an item down', () => {
+    it('moves an item down by one', () => {
         const list = ['a', 'b', 'c']
-        assert.deepEqual(moveItem(list, 0, 'down'), ['b', 'a', 'c'])
+        assert.deepEqual(moveTo(list, 0, 1), ['b', 'a', 'c'])
     })
 
-    it('moves an item up', () => {
+    it('moves an item up by one', () => {
         const list = ['a', 'b', 'c']
-        assert.deepEqual(moveItem(list, 2, 'up'), ['a', 'c', 'b'])
+        assert.deepEqual(moveTo(list, 2, 1), ['a', 'c', 'b'])
     })
 
     it('does nothing when moving the first item up', () => {
         const list = ['a', 'b', 'c']
-        assert.equal(moveItem(list, 0, 'up'), list)
+        assert.equal(moveTo(list, 0, -1), list)
     })
 
     it('does nothing when moving the last item down', () => {
         const list = ['a', 'b', 'c']
-        assert.equal(moveItem(list, 2, 'down'), list)
+        assert.equal(moveTo(list, 2, 3), list)
     })
 
     it('does nothing for out-of-range indexes', () => {
         const list = ['a', 'b']
-        assert.equal(moveItem(list, -1, 'up'), list)
-        assert.equal(moveItem(list, 5, 'down'), list)
+        assert.equal(moveTo(list, -1, 0), list)
+        assert.equal(moveTo(list, 5, 0), list)
         assert.equal(moveTo(list, 0, 9), list)
         assert.equal(moveTo(list, 0, -1), list)
     })
@@ -44,7 +44,7 @@ describe('budgetReorder helpers', () => {
 
     it('does not mutate the original list', () => {
         const list = ['a', 'b', 'c']
-        moveItem(list, 0, 'down')
+        moveTo(list, 0, 1)
         assert.deepEqual(list, ['a', 'b', 'c'])
     })
 })

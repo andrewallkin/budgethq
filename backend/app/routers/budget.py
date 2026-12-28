@@ -11,6 +11,7 @@ from ..budget_plans import (
     choose_plan,
     current_end_month,
     load_resolved_plan,
+    plan_lines_ordered,
     start_day_for_user,
 )
 from ..payslip_budget import monthly_budget_income_for_user
@@ -124,7 +125,9 @@ def _replace_lines(db: Session, budget_id: int, data: BudgetData) -> None:
     place (including its position), so ids survive every save. A line without
     an id is inserted. A stored line missing from the payload is deleted. An id
     that belongs to another plan is rejected with 400 — never used to update
-    that other plan.
+    that other plan. An id that belongs to this plan but is filed under a
+    different section is also rejected with 400: moving a line between Needs,
+    Wants and Savings is out of scope (issue #119).
     """
     existing = {
         line.id: line
@@ -145,6 +148,11 @@ def _replace_lines(db: Session, budget_id: int, data: BudgetData) -> None:
                     )
                 if item.id in kept_ids:
                     raise HTTPException(status_code=400, detail="Duplicate budget line id in payload")
+                if line.type != line_type:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Budget line id does not belong to this section",
+                    )
                 kept_ids.add(item.id)
             if line is None:
                 line = models.BudgetCategory(budget_id=budget_id, type=line_type)
@@ -239,7 +247,17 @@ async def save_budget(
     _replace_lines(db, budget.id, data)
     db.commit()
     logger.info("Budget saved", extra={"user_id": current_user.id, "period_end_year": year, "period_end_month": month})
-    return {"status": "success"}
+    # Return the saved lines (id and position included) so the page can keep
+    # the real ids in state. Without this, a save that creates a plan would
+    # leave the page holding the inherited plan's ids, and its next save
+    # would be rejected with 400.
+    lines = plan_lines_ordered(db, budget.id)
+    return {
+        "status": "success",
+        "needs": _line_payload(lines, "needs"),
+        "wants": _line_payload(lines, "wants"),
+        "savings": _line_payload(lines, "savings"),
+    }
 
 
 @router.patch("/default_user")

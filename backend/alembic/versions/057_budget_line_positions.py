@@ -23,6 +23,10 @@ def upgrade() -> None:
     (budget_id, type) pair. That matches the order _replace_lines used to
     insert rows in (needs, then wants, then savings, each in array order),
     which is the best record of the order the Budget page showed until now.
+    The pre-migration GET had no ORDER BY, so PostgreSQL's heap order made the
+    display follow id order in practice; this backfill reproduces that. Rows
+    whose order changed through an in-place UPDATE may differ slightly from
+    the exact pre-migration display.
     Nothing on screen should move when this migration runs.
     """
     op.add_column("budget_categories", sa.Column("position", sa.Integer(), nullable=True))

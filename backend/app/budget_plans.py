@@ -72,6 +72,25 @@ def choose_plan(
     return PlanChoice("empty", None, None, not past)
 
 
+def plan_lines_ordered(db: Session, budget_id: int) -> list[models.BudgetCategory]:
+    """A plan's lines in display order: type, position, then id.
+
+    `id` breaks ties for rows that predate the position column or have none
+    yet (`position IS NULL` sorts last).
+    """
+    return (
+        db.query(models.BudgetCategory)
+        .filter(models.BudgetCategory.budget_id == budget_id)
+        .order_by(
+            models.BudgetCategory.type,
+            models.BudgetCategory.position.is_(None),
+            models.BudgetCategory.position,
+            models.BudgetCategory.id,
+        )
+        .all()
+    )
+
+
 @dataclass
 class ResolvedPlan:
     period_end_year: int
@@ -122,19 +141,7 @@ def load_resolved_plan(
 
     lines = []
     if source_row is not None:
-        # Display order: within each type, by stored position, then by id for
-        # rows that predate the position column or have none yet.
-        lines = (
-            db.query(models.BudgetCategory)
-            .filter(models.BudgetCategory.budget_id == source_row.id)
-            .order_by(
-                models.BudgetCategory.type,
-                models.BudgetCategory.position.is_(None),
-                models.BudgetCategory.position,
-                models.BudgetCategory.id,
-            )
-            .all()
-        )
+        lines = plan_lines_ordered(db, source_row.id)
 
     legacy_salary = 0.0
     for row in sorted(rows, key=lambda item: item.id or 0):

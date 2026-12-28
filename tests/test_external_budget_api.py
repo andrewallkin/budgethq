@@ -112,6 +112,42 @@ class TestBudgetSummary:
         assert body["expected_totals"]["savings"] == 0.0  # excluded TFSA never contributes
 
 
+class TestBudgetSummaryOrder:
+    def test_items_follow_saved_order_with_position(self):
+        user = MagicMock(id=1)
+        income = MagicMock(amount=45000.0, year=2026, month=9, skipped_additional=False)
+        # Stored order differs from id order: positions drive the display order.
+        lines = [
+            models.BudgetCategory(id=3, type="needs", name="Food", amount=50.0,
+                                  transaction_category="groceries", excluded=False, position=0),
+            models.BudgetCategory(id=1, type="needs", name="Rent", amount=100.0,
+                                  transaction_category="bills", excluded=False, position=1),
+            models.BudgetCategory(id=4, type="wants", name="Coffee", amount=20.0,
+                                  transaction_category="coffee", excluded=False, position=0),
+            models.BudgetCategory(id=2, type="savings", name="TFSA", amount=400.0,
+                                  transaction_category="savings", excluded=True, position=0),
+        ]
+        plan = _plan(lines=lines)
+
+        with patch("app.routers.external_budget.monthly_budget_income_for_user", return_value=income), \
+             patch("app.routers.external_budget.load_resolved_plan", return_value=plan), \
+             patch("app.routers.external_budget.get_current_period_for_user",
+                   return_value=(date(2026, 9, 22), date(2026, 10, 21), 2026, 10)):
+            client = _make_client(MagicMock(), user=user)
+            response = client.get("/api/external/budget/summary")
+
+        assert response.status_code == 200
+        body = response.json()
+        included = body["included_items"]
+        assert [(i["name"], i["position"], i["id"]) for i in included] == [
+            ("Food", 0, 3),
+            ("Rent", 1, 1),
+            ("Coffee", 0, 4),
+        ]
+        excluded = body["excluded_items"]
+        assert [(i["name"], i["position"], i["id"]) for i in excluded] == [("TFSA", 0, 2)]
+
+
 class TestBudgetComparison:
     def test_comparison_delegates_and_matches_service_rows(self):
         user = MagicMock(id=1)

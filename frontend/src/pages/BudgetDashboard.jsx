@@ -28,6 +28,15 @@ const fieldInput = 'min-h-[40px] w-full rounded-md border border-[var(--paper-li
 
 const sanitizeAmount = (value) => value.replace(/,/g, '').replace(/[^\d.]/g, '')
 
+// Counter for temporary client-side keys on lines that have no saved id yet
+// (addCategory). Stable keys keep input focus in place while rows move.
+let unsavedLineKey = 0
+
+const FOREIGN_ID_DETAILS = [
+    "Budget line id does not belong to this period's plan",
+    'Budget line id does not belong to this section',
+]
+
 const amountKeyDown = (onEnter) => (e) => {
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') e.preventDefault()
     if (e.key === 'Enter') onEnter?.(e)
@@ -192,17 +201,50 @@ export default function BudgetDashboard() {
     const saveData = async () => {
         if (!selectedMonth || planMeta?.editable === false) return
         const [year, month] = selectedMonth.split('-').map(Number)
+        // _key is a client-only React key; the API has no field for it.
+        const buildPayload = () => ({
+            salary,
+            needs: needs.map(({ _key, ...item }) => item),
+            wants: wants.map(({ _key, ...item }) => item),
+            savings: savings.map(({ _key, ...item }) => item),
+            period_end_year: year,
+            period_end_month: month,
+        })
+        const stripIds = (payload) => ({
+            ...payload,
+            needs: payload.needs.map(({ id, ...item }) => item),
+            wants: payload.wants.map(({ id, ...item }) => item),
+            savings: payload.savings.map(({ id, ...item }) => item),
+        })
         setIsSaving(true)
         setSaveError('')
         try {
-            await axios.post('/api/budget/default_user', {
-                salary,
-                needs,
-                wants,
-                savings,
-                period_end_year: year,
-                period_end_month: month,
-            })
+            let res
+            try {
+                res = await axios.post('/api/budget/default_user', buildPayload())
+            } catch (err) {
+                const detail = err.response?.data?.detail || ''
+                if (err.response?.status !== 400 || !FOREIGN_ID_DETAILS.includes(detail)) {
+                    throw err
+                }
+                // The plan may have been created since this period was loaded
+                // (for example through the external budget API), so the
+                // inherited line ids no longer belong to this period's plan.
+                // Retry once without ids: the content stays, the period's
+                // plan gets fresh ids, which the response merges below.
+                res = await axios.post('/api/budget/default_user', stripIds(buildPayload()))
+            }
+            // The response lists the saved lines in the order they were sent,
+            // so ids can be merged back by index. Only id/position are
+            // merged, so edits made while the save was in flight survive.
+            const saved = res.data
+            const mergeSaved = (current, savedItems) =>
+                savedItems && savedItems.length === current.length
+                    ? current.map((item, i) => ({ ...item, id: savedItems[i].id, position: savedItems[i].position }))
+                    : current
+            setNeeds((current) => mergeSaved(current, saved.needs))
+            setWants((current) => mergeSaved(current, saved.wants))
+            setSavings((current) => mergeSaved(current, saved.savings))
             setHasUserEdited(false)
             setPlanMeta((current) => ({
                 ...(current || {}),
@@ -224,7 +266,10 @@ export default function BudgetDashboard() {
     const addCategory = (type, name, amount = 0, transactionCategory = 'uncategorized') => {
         if (planMeta?.editable === false) return
         setHasUserEdited(true)
-        const newItem = { name, amount, transaction_category: transactionCategory, excluded: false, allocation_tier: type === 'savings' ? 'fixed' : 'disposable' }
+        // Temporary client key until the next successful save returns a real
+        // id, so reordering or deleting an unsaved line keeps its identity
+        // (and input focus) instead of remounting by index.
+        const newItem = { _key: `new-${++unsavedLineKey}`, name, amount, transaction_category: transactionCategory, excluded: false, allocation_tier: type === 'savings' ? 'fixed' : 'disposable' }
         if (type === 'needs') setNeeds([...needs, newItem])
         else if (type === 'wants') setWants([...wants, newItem])
         else setSavings([...savings, newItem])
@@ -741,6 +786,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
     const [newTransactionCategory, setNewTransactionCategory] = useState('uncategorized')
     const [moveAnnouncement, setMoveAnnouncement] = useState('')
     const dragIndexRef = useRef(null)
+    const [draggingIndex, setDraggingIndex] = useState(null)
     const [dragOverIndex, setDragOverIndex] = useState(null)
 
     const calculatePercentage = (amount) => {
@@ -766,8 +812,8 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
         if (fromIndex < 0 || fromIndex >= items.length) return
         if (toIndex < 0 || toIndex >= items.length || fromIndex === toIndex) return
         onMove(fromIndex, toIndex)
-        const landedAt = toIndex > fromIndex ? toIndex - 1 : toIndex
-        announceMove(items[fromIndex], landedAt)
+        // onMove's contract: the item ends up exactly at toIndex.
+        announceMove(items[fromIndex], toIndex)
     }
 
     const handleMoveBy = (index, direction) => {
@@ -776,6 +822,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
 
     const handleDragStart = (index) => {
         dragIndexRef.current = index
+        setDraggingIndex(index)
     }
 
     const handleDragOver = (index) => {
@@ -786,6 +833,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
         const fromIndex = dragIndexRef.current
         dragIndexRef.current = null
         setDragOverIndex(null)
+        setDraggingIndex(null)
         if (fromIndex === null || fromIndex === index) return
         // Drop "before" the hovered row: when dragging downwards the hovered
         // index shifts one slot once the dragged row is removed.
@@ -795,18 +843,20 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
     const handleDragEnd = () => {
         dragIndexRef.current = null
         setDragOverIndex(null)
+        setDraggingIndex(null)
     }
 
     const renderCategoryItem = (item, index) => {
         const percentage = calculatePercentage(item.amount)
         const isExcluded = item.excluded ?? false
-        const isDragging = dragOverIndex === index && dragIndexRef.current !== index
+        // Dim the row being dragged, not the hovered drop target.
+        const isDragSource = draggingIndex === index
 
         return (
             <div
-                key={item.id ?? `new-${index}`}
+                key={item.id ?? item._key ?? `new-${index}`}
                 className={`group flex flex-wrap items-center gap-x-4 gap-y-2 py-3 sm:flex-nowrap ${isExcluded ? 'opacity-60' : ''} ${
-                    isDragging ? 'opacity-40' : ''
+                    isDragSource ? 'opacity-40' : ''
                 }`}
                 onDragOver={readOnly ? undefined : (e) => { e.preventDefault(); handleDragOver(index) }}
                 onDrop={readOnly ? undefined : (e) => { e.preventDefault(); handleDrop(index) }}
@@ -887,14 +937,14 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                     </button>
                 )}
                 {readOnly || !onMove ? null : (
-                    <span className="flex shrink-0 items-center">
+                    <span className="flex shrink-0 items-center focus-within:opacity-100">
                         <button
                             type="button"
                             onClick={() => handleMoveBy(index, 'up')}
                             disabled={index === 0}
                             title={`Move ${item.name} up`}
                             aria-label={`Move ${item.name} up`}
-                            className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-all hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--paper-muted)] sm:opacity-0 sm:group-hover:opacity-100 sm:disabled:opacity-20"
+                            className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-all hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--paper-muted)] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 sm:disabled:opacity-20"
                         >
                             <ArrowUp className="h-4 w-4" />
                         </button>
@@ -904,7 +954,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                             disabled={index === items.length - 1}
                             title={`Move ${item.name} down`}
                             aria-label={`Move ${item.name} down`}
-                            className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-all hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--paper-muted)] sm:opacity-0 sm:group-hover:opacity-100 sm:disabled:opacity-20"
+                            className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-all hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--paper-muted)] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 sm:disabled:opacity-20"
                         >
                             <ArrowDown className="h-4 w-4" />
                         </button>
