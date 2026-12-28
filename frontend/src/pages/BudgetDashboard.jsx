@@ -846,6 +846,12 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
         setDraggingIndex(null)
     }
 
+    // Row action icons (drag handle, exclude, move, delete) are revealed via
+    // opacity classes only — never transition the opacity. Reordering moves
+    // the row's DOM node, and Chromium can cancel a running opacity
+    // transition mid-fade when its element is reparented, leaving the icons
+    // stuck visible on rows that are no longer hovered. Colors can still
+    // transition (transition-colors); opacity must snap.
     const renderCategoryItem = (item, index) => {
         const percentage = calculatePercentage(item.amount)
         const isExcluded = item.excluded ?? false
@@ -863,7 +869,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
             >
                 {readOnly || !onMove ? null : (
                     <span
-                        className="flex shrink-0 cursor-grab items-center text-[var(--paper-muted)] opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+                        className="flex shrink-0 cursor-grab items-center text-[var(--paper-muted)] opacity-0 group-hover:opacity-100 focus-within:opacity-100"
                         title="Drag to reorder, or use the move buttons"
                     >
                         <button
@@ -931,7 +937,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                         type="button"
                         onClick={() => onUpdate(index, 'excluded', !isExcluded)}
                         title="Exclude from Budget Analysis (transaction comparison)"
-                        className={`cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-all sm:opacity-0 sm:group-hover:opacity-100 ${isExcluded ? 'text-[var(--paper-accent)]' : 'hover:text-[var(--paper-ink)]'}`}
+                        className={`cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-colors sm:opacity-0 sm:group-hover:opacity-100 ${isExcluded ? 'text-[var(--paper-accent)]' : 'hover:text-[var(--paper-ink)]'}`}
                     >
                         <BarChart2 className="h-4 w-4" />
                     </button>
@@ -944,7 +950,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                             disabled={index === 0}
                             title={`Move ${item.name} up`}
                             aria-label={`Move ${item.name} up`}
-                            className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-all hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--paper-muted)] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 sm:disabled:opacity-20"
+                            className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--paper-muted)] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 sm:group-hover:disabled:opacity-40"
                         >
                             <ArrowUp className="h-4 w-4" />
                         </button>
@@ -954,7 +960,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                             disabled={index === items.length - 1}
                             title={`Move ${item.name} down`}
                             aria-label={`Move ${item.name} down`}
-                            className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-all hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--paper-muted)] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 sm:disabled:opacity-20"
+                            className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--paper-muted)] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 sm:group-hover:disabled:opacity-40"
                         >
                             <ArrowDown className="h-4 w-4" />
                         </button>
@@ -964,7 +970,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                     <button
                         type="button"
                         onClick={() => onRemove(index)}
-                        className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-all hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-brick)] sm:opacity-0 sm:group-hover:opacity-100"
+                        className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-brick)] sm:opacity-0 sm:group-hover:opacity-100"
                         aria-label="Delete item"
                     >
                         <Trash2 className="h-4 w-4" />
