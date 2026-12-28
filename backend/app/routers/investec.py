@@ -172,7 +172,7 @@ class TransactionLinksResponse(BaseModel):
 
 
 class TransactionUpdate(BaseModel):
-    category: Optional[str] = Field(None, description="One of: salary, side_income, investment_income, reimbursements, other_income, groceries, household_home, dining_takeaways, shopping_clothing, travel_accommodation, entertainment, health_wellness, bills, subscriptions, transport, savings, loan_repayment, irregular, refund, transfers, or empty string for uncategorized")
+    category: Optional[str] = Field(None, description="One of: salary, side_income, investment_income, reimbursements, other_income, groceries, household_home, dining_takeaways, shopping_clothing, travel_accommodation, entertainment, health_wellness, bills, subscriptions, transport, savings, loan_repayment, donations, irregular, refund, transfers, or empty string for uncategorized")
     hidden: Optional[bool] = Field(None, description="Set true to hide this transaction from budgets and listings, false to unhide. Omitted leaves the flag untouched.")
     funded_by_manual_account_id: Optional[int] = None
     funded_by_investec_account_id: Optional[int] = None
@@ -216,7 +216,7 @@ def _validate_rule_amounts(amount_min: Optional[float], amount_max: Optional[flo
 
 class CategorizationRuleCreate(BaseModel):
     pattern: str
-    category: str = Field(..., description="One of: salary, side_income, investment_income, reimbursements, other_income, groceries, household_home, dining_takeaways, shopping_clothing, travel_accommodation, entertainment, health_wellness, bills, subscriptions, transport, savings, loan_repayment, irregular, refund, transfers")
+    category: str = Field(..., description="One of: salary, side_income, investment_income, reimbursements, other_income, groceries, household_home, dining_takeaways, shopping_clothing, travel_accommodation, entertainment, health_wellness, bills, subscriptions, transport, savings, loan_repayment, donations, irregular, refund, transfers")
     priority: int = Field(default=10, ge=0, le=100)
     transaction_type: Optional[str] = Field(None, description='None = any type, or "CREDIT" / "DEBIT"')
     account_id: Optional[int] = None

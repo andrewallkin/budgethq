@@ -21,6 +21,7 @@ export const EXPENSE_CATEGORIES = [
     'transport',
     'savings',
     'loan_repayment',
+    'donations',
     'irregular',
 ]
 export const CATEGORIES = [...INCOME_CATEGORIES, ...EXPENSE_CATEGORIES, ...NEUTRAL_CATEGORIES]
@@ -48,6 +49,7 @@ export const CATEGORY_LABELS = {
     transport: 'Transport',
     savings: 'Savings',
     loan_repayment: 'Loan Repayment',
+    donations: 'Donations',
     irregular: 'Irregular',
     transfers: 'Transfers',
     uncategorized: 'Uncategorized'
@@ -67,6 +69,7 @@ export const CATEGORY_COLORS = {
     transport: '#a855f7',
     savings: '#14b8a6',
     loan_repayment: '#ef4444',
+    donations: '#84cc16',
     irregular: '#9f1239',
     refund: '#06b6d4',
     reimbursements: '#0891b2',
@@ -94,7 +97,8 @@ export const CATEGORY_DESCRIPTIONS = {
     transport: 'Getting around — fuel, Uber rides, parking, and tolls. Servicing, tyres, licence discs, and repairs belong in Irregular',
     savings: 'Money put to work for the future — TFSA, retirement annuity, unit trusts, and investment contributions',
     loan_repayment: 'Debt servicing — bond repayments, personal loans, and vehicle finance instalments',
-    irregular: 'Necessary costs that do not follow a monthly pattern — vehicle maintenance and repairs, yearly renewals, gifts, and other infrequent essentials. Assign this yourself; new transactions stay uncategorized until you do',
+    donations: 'Charitable giving: donations to charities, NGOs, fundraisers, sponsorships and religious giving. Gifts to people you know stay in Irregular',
+    irregular: 'Necessary costs that do not follow a monthly pattern — vehicle maintenance and repairs, yearly renewals, gifts to people you know, and other infrequent essentials. Assign this yourself; new transactions stay uncategorized until you do',
     transfers: 'Money movements between your own accounts',
     uncategorized: 'Not yet categorized'
 }
@@ -119,6 +123,7 @@ export const CATEGORY_EXAMPLES = {
     transport: 'Engen, Shell, Uber, Bolt, tolls',
     savings: 'TFSA, RA, unit trusts',
     loan_repayment: 'Home loan, vehicle finance',
+    donations: 'BackaBuddy, GivenGain, SPCA, Gift of the Givers, church giving',
     irregular: 'Car service, tyres, licence disc, yearly Google One, birthdays',
     transfers: 'FNB, Capitec, inter-account',
     uncategorized: '—'
