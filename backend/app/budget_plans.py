@@ -122,9 +122,17 @@ def load_resolved_plan(
 
     lines = []
     if source_row is not None:
+        # Display order: within each type, by stored position, then by id for
+        # rows that predate the position column or have none yet.
         lines = (
             db.query(models.BudgetCategory)
             .filter(models.BudgetCategory.budget_id == source_row.id)
+            .order_by(
+                models.BudgetCategory.type,
+                models.BudgetCategory.position.is_(None),
+                models.BudgetCategory.position,
+                models.BudgetCategory.id,
+            )
             .all()
         )
 

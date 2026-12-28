@@ -227,7 +227,8 @@ curl -s "https://budgethq.andrewallkin.com/api/external/budget/summary" \
 | `items[].amount` | Budgeted amount |
 | `items[].transaction_category` | Category slug the line item is tagged with (`"uncategorized"` when untagged) |
 | `items[].excluded` | Always `false` in `included_items`, `true` in `excluded_items` |
-| `items[].id` | Stable line id for `PATCH /budget/period/{year}/{month}/lines/{line_id}` until the web UI replaces the plan |
+| `items[].id` | Stable line id for `PATCH /budget/period/{year}/{month}/lines/{line_id}`. Line ids stay the same through every save — web UI reorders and edits update lines in place, so the id you read today still identifies the same line tomorrow |
+| `items[].position` | Display order of the line within its type (`needs`, `wants`, `savings`), starting at 0. `included_items` and `excluded_items` are listed in this order within each type |
 | `items[].allocation_tier` | `fixed` or `disposable` |
 
 ### Notes

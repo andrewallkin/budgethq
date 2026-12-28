@@ -1,7 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import axios from 'axios'
-import { Trash2, BarChart2, ChevronDown } from 'lucide-react'
+import { Trash2, BarChart2, ChevronDown, GripVertical, ArrowUp, ArrowDown } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { formatCurrency, formatDateSafe, formatNumber, formatPercent } from '../utils/numberFormatting'
@@ -20,6 +20,7 @@ import {
 } from '../components/appUi'
 import { PeriodSwitcher, monthKeyFromParts } from '../components/PeriodSwitcher'
 import { budgetPlanStatus } from '../utils/budgetPlanStatus'
+import { moveTo } from '../utils/budgetReorder'
 
 const btnBase = 'inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-colors duration-200'
 const btnPrimary = `${btnBase} bg-[var(--paper-ink)] text-[var(--paper-card)] hover:opacity-90`
@@ -250,6 +251,17 @@ export default function BudgetDashboard() {
         if (type === 'needs') setNeeds(newList)
         if (type === 'wants') setWants(newList)
         if (type === 'savings') setSavings(newList)
+    }
+
+    const moveCategory = (type, fromIndex, toIndex) => {
+        if (planMeta?.editable === false) return
+        const list = type === 'needs' ? needs : type === 'wants' ? wants : savings
+        const newList = moveTo(list, fromIndex, toIndex)
+        if (newList === list) return
+        setHasUserEdited(true)
+        if (type === 'needs') setNeeds(newList)
+        else if (type === 'wants') setWants(newList)
+        else setSavings(newList)
     }
 
     // Calculations (excluded entries still count on dashboard; they are only excluded from Budget Analysis)
@@ -550,6 +562,7 @@ export default function BudgetDashboard() {
                         onAdd={(name, amount, transactionCategory) => addCategory(activeTab, name, amount, transactionCategory)}
                         onUpdate={(index, field, val) => updateCategory(activeTab, index, field, val)}
                         onRemove={(index) => removeCategory(activeTab, index)}
+                        onMove={(fromIndex, toIndex) => moveCategory(activeTab, fromIndex, toIndex)}
                     />
                 </div>
             </PaperCard>
@@ -722,10 +735,13 @@ function QuietMenu({ value, options, labels, onChange, swatchFor, align = 'left'
     )
 }
 
-const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, readOnly = false }) => {
+const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, readOnly = false }) => {
     const [newName, setNewName] = useState('')
     const [newAmount, setNewAmount] = useState('')
     const [newTransactionCategory, setNewTransactionCategory] = useState('uncategorized')
+    const [moveAnnouncement, setMoveAnnouncement] = useState('')
+    const dragIndexRef = useRef(null)
+    const [dragOverIndex, setDragOverIndex] = useState(null)
 
     const calculatePercentage = (amount) => {
         if (netIncome === 0) return 0
@@ -741,15 +757,81 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, readOnly = 
         }
     }
 
+    const announceMove = (item, toIndex) => {
+        setMoveAnnouncement(`${item.name || 'Line'} moved to position ${toIndex + 1} of ${items.length}`)
+    }
+
+    const handleMove = (fromIndex, toIndex) => {
+        if (!onMove) return
+        if (fromIndex < 0 || fromIndex >= items.length) return
+        if (toIndex < 0 || toIndex >= items.length || fromIndex === toIndex) return
+        onMove(fromIndex, toIndex)
+        const landedAt = toIndex > fromIndex ? toIndex - 1 : toIndex
+        announceMove(items[fromIndex], landedAt)
+    }
+
+    const handleMoveBy = (index, direction) => {
+        handleMove(index, direction === 'up' ? index - 1 : index + 1)
+    }
+
+    const handleDragStart = (index) => {
+        dragIndexRef.current = index
+    }
+
+    const handleDragOver = (index) => {
+        setDragOverIndex(index)
+    }
+
+    const handleDrop = (index) => {
+        const fromIndex = dragIndexRef.current
+        dragIndexRef.current = null
+        setDragOverIndex(null)
+        if (fromIndex === null || fromIndex === index) return
+        // Drop "before" the hovered row: when dragging downwards the hovered
+        // index shifts one slot once the dragged row is removed.
+        handleMove(fromIndex, index > fromIndex ? index - 1 : index)
+    }
+
+    const handleDragEnd = () => {
+        dragIndexRef.current = null
+        setDragOverIndex(null)
+    }
+
     const renderCategoryItem = (item, index) => {
         const percentage = calculatePercentage(item.amount)
         const isExcluded = item.excluded ?? false
+        const isDragging = dragOverIndex === index && dragIndexRef.current !== index
 
         return (
             <div
-                key={index}
-                className={`group flex flex-wrap items-center gap-x-4 gap-y-2 py-3 sm:flex-nowrap ${isExcluded ? 'opacity-60' : ''}`}
+                key={item.id ?? `new-${index}`}
+                className={`group flex flex-wrap items-center gap-x-4 gap-y-2 py-3 sm:flex-nowrap ${isExcluded ? 'opacity-60' : ''} ${
+                    isDragging ? 'opacity-40' : ''
+                }`}
+                onDragOver={readOnly ? undefined : (e) => { e.preventDefault(); handleDragOver(index) }}
+                onDrop={readOnly ? undefined : (e) => { e.preventDefault(); handleDrop(index) }}
             >
+                {readOnly || !onMove ? null : (
+                    <span
+                        className="flex shrink-0 cursor-grab items-center text-[var(--paper-muted)] opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+                        title="Drag to reorder, or use the move buttons"
+                    >
+                        <button
+                            type="button"
+                            aria-label={`Reorder ${item.name} — drag, or press ArrowUp / ArrowDown`}
+                            className="cursor-grab rounded-md p-1 outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40"
+                            draggable
+                            onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; handleDragStart(index) }}
+                            onDragEnd={handleDragEnd}
+                            onKeyDown={(e) => {
+                                if (e.key === 'ArrowUp') { e.preventDefault(); handleMoveBy(index, 'up') }
+                                if (e.key === 'ArrowDown') { e.preventDefault(); handleMoveBy(index, 'down') }
+                            }}
+                        >
+                            <GripVertical className="h-4 w-4" />
+                        </button>
+                    </span>
+                )}
                 <input
                     type="text"
                     value={item.name}
@@ -804,6 +886,30 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, readOnly = 
                         <BarChart2 className="h-4 w-4" />
                     </button>
                 )}
+                {readOnly || !onMove ? null : (
+                    <span className="flex shrink-0 items-center">
+                        <button
+                            type="button"
+                            onClick={() => handleMoveBy(index, 'up')}
+                            disabled={index === 0}
+                            title={`Move ${item.name} up`}
+                            aria-label={`Move ${item.name} up`}
+                            className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-all hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--paper-muted)] sm:opacity-0 sm:group-hover:opacity-100 sm:disabled:opacity-20"
+                        >
+                            <ArrowUp className="h-4 w-4" />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => handleMoveBy(index, 'down')}
+                            disabled={index === items.length - 1}
+                            title={`Move ${item.name} down`}
+                            aria-label={`Move ${item.name} down`}
+                            className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-all hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--paper-muted)] sm:opacity-0 sm:group-hover:opacity-100 sm:disabled:opacity-20"
+                        >
+                            <ArrowDown className="h-4 w-4" />
+                        </button>
+                    </span>
+                )}
                 {readOnly ? null : (
                     <button
                         type="button"
@@ -820,6 +926,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, readOnly = 
 
     return (
         <div>
+            <p className="sr-only" role="status" aria-live="polite">{moveAnnouncement}</p>
             <div className={paperDivider}>
                 {items.map((item, index) => renderCategoryItem(item, index))}
                 {items.length === 0 ? (

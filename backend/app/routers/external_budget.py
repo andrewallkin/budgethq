@@ -101,6 +101,7 @@ async def get_external_budget_summary(
     def _item(c) -> dict:
         return {
             "id": getattr(c, "id", None),
+            "position": getattr(c, "position", None),
             "type": c.type,
             "name": c.name,
             "amount": c.amount or 0.0,
