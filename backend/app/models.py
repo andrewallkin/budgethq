@@ -205,6 +205,9 @@ class BudgetCategory(Base):
     excluded = Column(Boolean, default=False)  # If true, entry is visible but not counted in Budget Analysis
     allocation_tier = Column(String(20), nullable=False, server_default="disposable", default="disposable")
     due_day = Column(Integer, nullable=True)
+    # Display position within its plan and type. Counted per (budget_id, type),
+    # starting at 0. Nullable so legacy rows and tests can omit it.
+    position = Column(Integer, nullable=True)
 
     budget = relationship("Budget", back_populates="categories")
 

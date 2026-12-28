@@ -11,6 +11,7 @@ from ..budget_plans import (
     choose_plan,
     current_end_month,
     load_resolved_plan,
+    plan_lines_ordered,
     start_day_for_user,
 )
 from ..payslip_budget import monthly_budget_income_for_user
@@ -20,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 class CategoryBase(BaseModel):
+    id: int | None = None
     name: str
     amount: float
     transaction_category: str | None = "uncategorized"
@@ -53,6 +55,8 @@ def _clamp_start_day(start_day: int | None) -> int:
 def _line_payload(lines, line_type: str) -> list[dict]:
     return [
         {
+            "id": getattr(line, "id", None),
+            "position": getattr(line, "position", None),
             "name": line.name,
             "amount": line.amount,
             "transaction_category": line.transaction_category or "uncategorized",
@@ -115,20 +119,55 @@ def _normalize_tier(tier: str | None, line_type: str, transaction_category: str 
 
 
 def _replace_lines(db: Session, budget_id: int, data: BudgetData) -> None:
-    db.query(models.BudgetCategory).filter(models.BudgetCategory.budget_id == budget_id).delete()
+    """Replace this plan's lines, keeping existing line ids stable.
+
+    A line whose id is in the payload and belongs to this plan is updated in
+    place (including its position), so ids survive every save. A line without
+    an id is inserted. A stored line missing from the payload is deleted. An id
+    that belongs to another plan is rejected with 400 — never used to update
+    that other plan. An id that belongs to this plan but is filed under a
+    different section is also rejected with 400: moving a line between Needs,
+    Wants and Savings is out of scope (issue #119).
+    """
+    existing = {
+        line.id: line
+        for line in db.query(models.BudgetCategory)
+        .filter(models.BudgetCategory.budget_id == budget_id)
+        .all()
+    }
+    kept_ids: set[int] = set()
     for line_type, items in (("needs", data.needs), ("wants", data.wants), ("savings", data.savings)):
-        for item in items:
-            db.add(
-                models.BudgetCategory(
-                    budget_id=budget_id,
-                    type=line_type,
-                    name=item.name,
-                    amount=item.amount,
-                    transaction_category=_normalize_category(item.transaction_category),
-                    excluded=bool(item.excluded),
-                    allocation_tier=_normalize_tier(item.allocation_tier, line_type, item.transaction_category),
-                )
-            )
+        for position, item in enumerate(items):
+            line = None
+            if item.id is not None:
+                line = existing.get(item.id)
+                if line is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Budget line id does not belong to this period's plan",
+                    )
+                if item.id in kept_ids:
+                    raise HTTPException(status_code=400, detail="Duplicate budget line id in payload")
+                if line.type != line_type:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Budget line id does not belong to this section",
+                    )
+                kept_ids.add(item.id)
+            if line is None:
+                line = models.BudgetCategory(budget_id=budget_id, type=line_type)
+                db.add(line)
+            line.type = line_type
+            line.name = item.name
+            line.amount = item.amount
+            line.transaction_category = _normalize_category(item.transaction_category)
+            line.excluded = bool(item.excluded)
+            line.allocation_tier = _normalize_tier(item.allocation_tier, line_type, item.transaction_category)
+            line.position = position
+
+    for line in list(existing.values()):
+        if line.id not in kept_ids:
+            db.delete(line)
 
 
 @router.get("/default_user")
@@ -180,6 +219,7 @@ async def save_budget(
         (row for row in rows if row.period_end_year == year and row.period_end_month == month),
         None,
     )
+    created_plan = False
     if budget is None:
         budget = models.Budget(
             user_id=current_user.id,
@@ -190,11 +230,34 @@ async def save_budget(
         )
         db.add(budget)
         db.flush()
+        created_plan = True
+
+    if created_plan:
+        # The page may send the ids of the plan this period inherited from.
+        # Those belong to that earlier plan, so a fresh plan matches lines by
+        # content instead: positions from the array order carry the display
+        # order across.
+        data = data.model_copy(
+            update={
+                key: [item.model_copy(update={"id": None}) for item in items]
+                for key, items in (("needs", data.needs), ("wants", data.wants), ("savings", data.savings))
+            }
+        )
 
     _replace_lines(db, budget.id, data)
     db.commit()
     logger.info("Budget saved", extra={"user_id": current_user.id, "period_end_year": year, "period_end_month": month})
-    return {"status": "success"}
+    # Return the saved lines (id and position included) so the page can keep
+    # the real ids in state. Without this, a save that creates a plan would
+    # leave the page holding the inherited plan's ids, and its next save
+    # would be rejected with 400.
+    lines = plan_lines_ordered(db, budget.id)
+    return {
+        "status": "success",
+        "needs": _line_payload(lines, "needs"),
+        "wants": _line_payload(lines, "wants"),
+        "savings": _line_payload(lines, "savings"),
+    }
 
 
 @router.patch("/default_user")
@@ -337,6 +400,7 @@ def _ensure_saved_plan(db: Session, user: models.User, year: int, month: int) ->
                 transaction_category=line.transaction_category,
                 excluded=bool(line.excluded),
                 allocation_tier=getattr(line, "allocation_tier", None) or "disposable",
+                position=getattr(line, "position", None),
             )
         )
     db.flush()
@@ -384,6 +448,7 @@ def update_budget_line(db: Session, user: models.User, year: int, month: int, li
     db.refresh(line)
     return {
         "id": line.id,
+        "position": line.position,
         "type": line.type,
         "name": line.name,
         "amount": line.amount or 0.0,

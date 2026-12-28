@@ -59,3 +59,28 @@ class TestChoosePlan:
         choice = choose_plan([(2026, 1)], 2026, 1, 1, TODAY)
         assert choice.plan_source == "saved"
         assert choice.editable is True
+
+
+class TestLineOrdering:
+    def test_lines_are_read_in_position_order(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from app.budget_plans import load_resolved_plan
+
+        db = MagicMock()
+        lines_query = db.query.return_value.filter.return_value
+        # The Budget rows and the category lines both go through this chain;
+        # the lines query additionally runs through order_by().
+        lines_query.all.return_value = [
+            SimpleNamespace(id=1, period_end_year=2026, period_end_month=1, salary=None)
+        ]
+        lines_query.order_by.return_value.all.return_value = []
+        user = SimpleNamespace(id=1, budget_period_start_day=1)
+
+        load_resolved_plan(db, user, 2026, 1, TODAY)
+
+        order_by = [str(column) for column in lines_query.order_by.call_args[0]]
+        assert any("type" in column for column in order_by)
+        assert any("position" in column for column in order_by)
+        assert any("id" in column for column in order_by)

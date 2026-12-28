@@ -82,7 +82,7 @@ http://localhost:8000/api/external
 | `/budget/comparison` | GET | Budget vs actual per category for a period | read-only |
 | `/budget/safe-to-spend` | GET | Remaining disposable budget after posted and pending spend | read-only |
 | `/budget/period/{year}/{month}/dates` | PATCH/DELETE | Set or clear custom period dates | full-access |
-| `/budget/period/{year}/{month}/lines/{line_id}` | PATCH | Update a budget line (`allocation_tier`, `amount`, `excluded`, `transaction_category`, `name`) | full-access |
+| `/budget/period/{year}/{month}/lines/{line_id}` | PATCH | Update a budget line (`allocation_tier`, `amount`, `excluded`, `transaction_category`, `name`). `404` when the id is not a line of that period's plan (stale id, another period, or another user) | full-access |
 | `/transactions` | GET | Filterable transaction list | read-only |
 | `/transactions/{id}` | GET | Single transaction | read-only |
 | `/transactions/link-candidates?credit_id=` | GET | Debit candidates for a refund credit | read-only |
@@ -227,7 +227,8 @@ curl -s "https://budgethq.andrewallkin.com/api/external/budget/summary" \
 | `items[].amount` | Budgeted amount |
 | `items[].transaction_category` | Category slug the line item is tagged with (`"uncategorized"` when untagged) |
 | `items[].excluded` | Always `false` in `included_items`, `true` in `excluded_items` |
-| `items[].id` | Stable line id for `PATCH /budget/period/{year}/{month}/lines/{line_id}` until the web UI replaces the plan |
+| `items[].id` | Stable line id for `PATCH /budget/period/{year}/{month}/lines/{line_id}`. Line ids stay the same through every save — web UI reorders and edits update lines in place, so the id you read today still identifies the same line tomorrow. One exception: if the web page's first save on a period reconciles with a plan created outside the page (for example by this API), that period's lines are re-created with new ids |
+| `items[].position` | Display order of the line within its type (`needs`, `wants`, `savings`), starting at 0. `included_items` and `excluded_items` are listed in this order within each type |
 | `items[].allocation_tier` | `fixed` or `disposable` |
 
 ### Notes
