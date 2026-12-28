@@ -52,8 +52,6 @@ class _Split:
         self.funded_by_investec_account_id = None
 
 
-
-
 def test_donations_slug_is_valid_and_budget_linkable():
     assert "donations" in VALID_TRANSACTION_CATEGORIES
     assert "donations" in BUDGET_TRANSACTION_CATEGORIES
