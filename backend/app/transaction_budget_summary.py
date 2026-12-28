@@ -29,6 +29,7 @@ COMPARISON_CATEGORIES = [
     "transport",
     "savings",
     "loan_repayment",
+    "donations",
     "irregular",
     "uncategorized",
 ]

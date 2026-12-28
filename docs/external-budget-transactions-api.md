@@ -879,7 +879,8 @@ The external API has **no delete endpoint for transactions** — a bot cannot re
 | `transport` | Transport | Getting around — fuel, Uber, parking, tolls (servicing, tyres, licence discs → `irregular`) |
 | `savings` | Savings | Money put to work — TFSA, retirement annuity, unit trusts, investment contributions |
 | `loan_repayment` | Loan Repayment | Debt servicing — bond repayments, personal loans, vehicle finance instalments |
-| `irregular` | Irregular | Necessary costs without a monthly pattern — vehicle maintenance, yearly renewals, gifts (assign these yourself; new transactions stay uncategorized until you do) |
+| `donations` | Donations | Charitable giving: donations to charities, NGOs, fundraisers, sponsorships and religious giving. Gifts to people you know stay in Irregular |
+| `irregular` | Irregular | Necessary costs without a monthly pattern — vehicle maintenance, yearly renewals, gifts to people you know (assign these yourself; new transactions stay uncategorized until you do) |
 | `refund` | Refund | Merchant refunds, cashbacks, money back from retailers |
 | `transfers` | Transfers | Money movements between your own accounts |
 | `uncategorized` | Uncategorized | Not yet categorized |

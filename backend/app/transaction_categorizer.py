@@ -26,7 +26,7 @@ class TransactionCategorization(BaseModel):
             "One of: salary, side_income, investment_income, reimbursements, other_income, "
             "groceries, household_home, dining_takeaways, shopping_clothing, "
             "travel_accommodation, entertainment, health_wellness, bills, "
-            "subscriptions, transport, savings, loan_repayment, refund, transfers, "
+            "subscriptions, transport, savings, loan_repayment, donations, refund, transfers, "
             "or an empty string when the debit should stay uncategorized"
         )
     )
@@ -64,6 +64,7 @@ class TransactionCategorizer:
         "transport": "Getting around — fuel, Uber rides, parking, tolls. Not servicing, tyres, licence discs, or repairs",
         "savings": "Money put to work for the future — TFSA, retirement annuity, unit trusts, investment contributions",
         "loan_repayment": "Debt servicing — bond repayments, personal loans, vehicle finance instalments",
+        "donations": "Charitable giving: donations to charities, NGOs, fundraisers, sponsorships and religious giving. Gifts to people you know stay in Irregular",
         # Neutral
         "refund": "Merchant refunds, cashbacks, money back from retailers or services",
         "transfers": "Money movements between your own accounts, bank-to-bank transfers, inter-account transfers"
@@ -252,7 +253,8 @@ Guidelines for DEBIT transactions (money OUT):
 - **health_wellness**: Physio, pharmacy (Clicks, Dis-Chem), doctor visits, recovery treatments, personal care.
 - **transport**: Fuel (Engen, Shell, BP, Sasol), Uber/Bolt rides, parking, tolls. Not servicing, tyres, brakes, batteries, licence discs, or repairs.
 - **savings**: Investment contributions (TFSA, RA, unit trusts). Moving money between your own accounts is transfers, NOT savings.
-- **Leave uncategorized** (empty category string): necessary costs that do not follow a monthly pattern. That includes vehicle servicing and repairs, tyres, licence disc renewal, yearly software or memberships (such as Google One), gifts and occasions, infrequent home repairs, and annual professional fees. Do not invent a monthly category for these. Never return "irregular"; that category is assigned only by the user or a rule.
+- **donations**: Charitable giving — donations to charities, NGOs, fundraisers (BackaBuddy, GivenGain), sponsorships, SPCA or Gift of the Givers, and church or religious giving. Personal gifts to people you know are not donations.
+- **Leave uncategorized** (empty category string): necessary costs that do not follow a monthly pattern. That includes vehicle servicing and repairs, tyres, licence disc renewal, yearly software or memberships (such as Google One), personal gifts and occasions, infrequent home repairs, and annual professional fees. Do not invent a monthly category for these. Never return "irregular"; that category is assigned only by the user or a rule.
 
 Provide your categorization with confidence score (0.0 to 1.0) and brief reasoning."""
 
