@@ -432,7 +432,7 @@ curl -s "https://budgethq.andrewallkin.com/api/external/transactions?category=re
 ### Notes
 
 - `count` is the total number of matching rows **before** pagination; paginate with `limit`/`offset`.
-- Results are ordered by `transaction_date` descending (newest first).
+- Results are ordered by `transaction_date` descending (newest first), then by `id` descending. The order is the same on every request, so paging with `limit`/`offset` returns each row exactly once as long as no rows are added, removed or changed between requests.
 - Transfers are excluded by default on a general spending list. They are included automatically when you filter to a savings/non-primary account, search, or request `category=transfers`. Pass `include_transfers=false` to force exclusion, or `include_transfers=true` to force inclusion.
 - Hidden rows are excluded by default — pass `include_hidden=true` to see them, or `hidden_only=true` to audit only hidden rows. `hidden_count` is the number of hidden rows matching the same non-hidden filters.
 - `filters_applied` reports the effective `include_transfers`, `include_hidden`, and `include_pending` values used for the response.
