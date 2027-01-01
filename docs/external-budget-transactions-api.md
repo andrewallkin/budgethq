@@ -1,13 +1,14 @@
 # External Budget & Transactions API
 
-HTTP API for external tools (for example a Grok "Private Banker" bot) to read your BudgetHQ budget and Investec bank transactions, classify them, hide noise, and link refunds back to the expenses they offset — without using the web UI session.
+HTTP API for external tools (for example a Grok "Private Banker" bot) to read your BudgetHQ budget and Investec bank transactions, classify them, hide noise, and record which money in covers which purchase — without using the web UI session.
 
 All endpoints return JSON and use the same authentication. They expose **your** data only — scoped to the user who owns the API key.
 
-Two design rules to know up front:
+Three design rules to know up front:
 
 - **Hide, not delete.** The external API cannot delete transactions. Rows you hide survive every Investec sync and can be unhidden at any time — see [Hide, not delete](#hide-not-delete).
 - **Dry-run before bulk edits.** `POST /transactions/apply-rules` supports `dry_run: true`; inspect the would-be changes before committing them.
+- **Never suggest or guess a cover.** Create one only when the user says what the money was for. There is no matching endpoint.
 
 ---
 
@@ -30,8 +31,8 @@ There are two key types, managed separately in Settings:
 
 | Key | Scope | Use it for |
 |-----|-------|------------|
-| **Read-only** | GET endpoints only. Any write returns `403 Forbidden` | Scheduled routines that only read — the **morning snapshot** and the **refund watcher** |
-| **Full-access** | Everything, including PATCH / POST / DELETE | Interactive sessions: classify, hide, link refunds, apply rules |
+| **Read-only** | GET endpoints only. Any write returns `403 Forbidden` | Scheduled routines that only read — for example the **morning snapshot** |
+| **Full-access** | Everything, including PATCH / POST / DELETE | Interactive sessions: classify, hide, cover purchases, apply rules |
 
 Send the key on every request:
 
@@ -51,7 +52,7 @@ Authorization: Bearer bhq_YOUR_KEY_HERE
 | `403 Forbidden` | Write endpoint called with the read-only key (`This endpoint requires the full-access API key`) |
 | `400 Bad Request` | Invalid parameter — bad date, unknown category slug, missing rule target, … |
 | `404 Not Found` | Unknown transaction, link, or rule id |
-| `409 Conflict` | Duplicate link — this credit is already linked to this debit (see `POST /transaction-links`) |
+| `409 Conflict` | Duplicate cover: this credit already covers this debit (see `POST /transaction-links`) |
 
 ---
 
@@ -79,25 +80,28 @@ http://localhost:8000/api/external
 |----------|--------|---------|-----|
 | `/categories` | GET | Full taxonomy with descriptions | read-only |
 | `/budget/summary` | GET | Income, period, expected totals, included/excluded items | read-only |
-| `/budget/comparison` | GET | Budget vs actual per category for a period | read-only |
-| `/budget/safe-to-spend` | GET | Remaining disposable budget after posted and pending spend | read-only |
+| `/budget/comparison` | GET | Budget, Extra money in, Spent and Left to spend for a period, by tier and category | read-only |
+| `/budget/period/{year}/{month}/pdf` | GET | The same figures and the transactions as a PDF | read-only |
+| `/budget/safe-to-spend` | GET | Disposable money left after posted and pending spending | read-only |
 | `/budget/period/{year}/{month}/dates` | PATCH/DELETE | Set or clear custom period dates | full-access |
 | `/budget/period/{year}/{month}/lines/{line_id}` | PATCH | Update a budget line (`allocation_tier`, `amount`, `excluded`, `transaction_category`, `name`). `404` when the id is not a line of that period's plan (stale id, another period, or another user) | full-access |
 | `/transactions` | GET | Filterable transaction list | read-only |
 | `/transactions/{id}` | GET | Single transaction | read-only |
-| `/transactions/link-candidates?credit_id=` | GET | Debit candidates for a refund credit | read-only |
 | `/transactions/{id}/category` | PATCH | Classify / unclassify | full-access |
 | `/transactions/categories` | PATCH | Batch classify (≤100) | full-access |
 | `/transactions/{id}/hidden` | PATCH | Hide / unhide | full-access |
-| `/transactions/{id}/funding` | PATCH | Mark a debit as funded by a manual or Investec savings account | full-access |
-| `/transactions/{id}/splits` | PUT | Replace category/funding splits | full-access |
+| `/transactions/{id}/waiting-for-cover` | PATCH | Keep a debit out of Spent until it is covered | full-access |
+| `/transactions/{id}/receiving-account` | PATCH | Say which of the user's accounts a debit went to | full-access |
+| `/transactions/{id}/duplicate-warning` | DELETE | Clear a possible-duplicate warning | full-access |
+| `/transactions/{id}/splits` | PUT | Replace category splits | full-access |
 | `/transactions/{id}/period` | PATCH | Move a row to another budget period | full-access |
 | `/pending-transactions` | GET | Stored pending charges and annotations | read-only |
-| `/pending-transactions/{pending_key}` | PATCH | Pre-categorise a pending charge | full-access |
+| `/pending-transactions/{pending_key}` | PATCH | Pre-categorise a pending charge, or mark it waiting to be covered | full-access |
 | `/pending-transactions/{pending_key}/dismiss` | POST | Dismiss a stale pending hold | full-access |
 | `/pending-transactions/{pending_key}/restore` | POST | Restore a dismissed or expired hold | full-access |
-| `/transaction-links` | POST | Link refund → expense (409 + `existing_link_id` on duplicate) | full-access |
-| `/transaction-links/{id}` | DELETE | Unlink | full-access |
+| `/transaction-links` | POST | Create a cover (409 + `existing_link_id` on duplicate) | full-access |
+| `/transaction-links/{id}` | PATCH | Change a cover's amount, purchase or credit | full-access |
+| `/transaction-links/{id}` | DELETE | Remove a cover | full-access |
 | `/transactions/apply-rules` | POST | Run rules over history (dry-run first) | full-access |
 | `/rules` | GET/POST | List or create categorisation rules | read-only / full-access |
 | `/rules/{id}` | PATCH/DELETE | Update or delete a rule | full-access |
@@ -154,7 +158,7 @@ curl -s "https://budgethq.andrewallkin.com/api/external/categories" \
 ### Notes
 
 - `uncategorized` is included as a neutral pseudo-category (`slug: "uncategorized"`) — it is how the API refers to rows with no category yet.
-- `refund` and `transfers` are neutral: they are not income and not spending. `refund` credits are the ones you can link against debits (see `POST /transaction-links`).
+- `refund` and `transfers` are neutral: they are not income and not spending. Any money into the daily account except `salary` can cover a purchase (see `POST /transaction-links`).
 - Only expense categories are meaningful as budget line-item tags; `budget_linkable` tells you which.
 - **This endpoint is authoritative** — do not hardcode category lists in your integration. The [category reference](#category-reference) at the bottom of this page is a convenience snapshot.
 
@@ -241,59 +245,48 @@ curl -s "https://budgethq.andrewallkin.com/api/external/budget/summary" \
 
 ## `GET /budget/comparison`
 
-Budget vs actual spending per category for a budget period — the same numbers as the Budget Analysis comparison table.
+The four figures for a budget period, by tier and category. Budget Analysis, Home, Safe to spend and the PDF use the same calculation.
 
-### Request
+```
+Left to spend = Budget + Extra money in − Spent
+```
+
+- **Budget**: the plan's lines, without excluded ones.
+- **Extra money in**: money from outside your accounts that doesn't cover anything, plus what is left of a transfer used as a cover. Salary never counts.
+- **Spent**: daily-account purchases after covers, plus payments into a loan account from any of your accounts. Transfers, and debits waiting to be covered, don't count.
 
 ```bash
-curl -s "https://budgethq.andrewallkin.com/api/external/budget/comparison" \
+curl -s "https://budgethq.andrewallkin.com/api/external/budget/comparison?period=2027-01" \
   -H "Authorization: Bearer bhq_YOUR_KEY"
 ```
 
-With an explicit period (end-month `YYYY-MM`):
-
-```bash
-curl -s "https://budgethq.andrewallkin.com/api/external/budget/comparison?period=2026-10" \
-  -H "Authorization: Bearer bhq_YOUR_KEY"
-```
-
-### Query parameters
-
-| Parameter | Required | Description |
-|-----------|----------|-------------|
-| `period` | No | End-month `YYYY-MM`. `"2026-10"` means the period **ending** in October 2026 (with start day 22 that is 2026-09-22 → 2026-10-21). Defaults to the current period. Malformed or out-of-range values (`2026-13`, `1900-01`, `junk`) return `400 period must be YYYY-MM` |
+`period` is the end month, `YYYY-MM`, and defaults to the current period. Other values return `400 period must be YYYY-MM`.
 
 ### Response
 
 ```json
 {
-  "period": {
-    "year": 2026,
-    "month": 10,
-    "from_date": "2026-09-22",
-    "to_date": "2026-10-21"
+  "period": {"year": 2027, "month": 1, "from_date": "2026-12-20", "to_date": "2027-01-19", "custom": false},
+  "frozen": false,
+  "is_current": true,
+  "budget": 40602.78,
+  "extra_money_in": 0.0,
+  "spent": 14003.92,
+  "left_to_spend": 26598.86,
+  "waiting_for_cover_total": 0.0,
+  "waiting_for_cover": [],
+  "covers_total": 27375.0,
+  "upcoming_committed_unpaid": 15383.25,
+  "tiers": {
+    "fixed": {"budgeted": 23477.78, "extra_money_in": 0.0, "spent": 8094.53, "remaining": 15383.25, "rows": []},
+    "disposable": {"budgeted": 17125.0, "extra_money_in": 0.0, "spent": 5909.39, "remaining": 11215.61, "rows": []}
   },
   "rows": [
-    {
-      "category_key": "dining_takeaways",
-      "label": "Dining & Takeaways",
-      "budgeted": 1500.0,
-      "actual": 1745.5,
-      "remaining": -245.5
-    }
+    {"category_key": "groceries", "label": "Groceries", "budgeted": 6000.0, "actual": 3009.39, "remaining": 2990.61, "tier": "disposable", "transaction_ids": [1490]}
   ],
-  "totals": {
-    "budgeted": 34200.0,
-    "spent": 36100.0,
-    "remaining": -1900.0
-  },
-  "refunds": {
-    "unlinked_refund_total": 500.0,
-    "unlinked_reimbursement_total": 0.0,
-    "linked_offset_total": 320.0,
-    "linked_refund_reimbursement_offset_total": 320.0,
-    "linked_savings_funding_total": 0.0
-  }
+  "credits": [],
+  "spent_by_category": {"groceries": 3009.39},
+  "totals": {"budgeted": 40602.78, "spent": 14003.92, "remaining": 26598.86}
 }
 ```
 
@@ -301,28 +294,36 @@ curl -s "https://budgethq.andrewallkin.com/api/external/budget/comparison?period
 
 | Field | Description |
 |-------|-------------|
-| `period.year` / `period.month` | The end month you asked for (or the current one) |
-| `period.from_date` / `to_date` | Resolved date range for the period |
-| `rows[].category_key` | Category slug |
-| `rows[].label` | Display label |
-| `rows[].budgeted` | Budgeted amount for the category |
-| `rows[].actual` | Actual debit spending, **net of all linked offsets** (refunds, reimbursements, and linked savings-funded transfers) |
-| `rows[].remaining` | `budgeted − actual` (negative = over budget) |
-| `totals.budgeted` | Total budgeted, **boosted by still-unlinked refund/reimbursement credits** |
-| `totals.spent` | Total actual spending |
-| `totals.remaining` | `budgeted − spent` |
-| `refunds.unlinked_refund_total` | Refund credits with no (or partial) links — still available as budget headroom |
-| `refunds.unlinked_reimbursement_total` | Same for `reimbursements` credits |
-| `refunds.linked_offset_total` | Total already linked back to expenses |
-| `refunds.linked_refund_reimbursement_offset_total` | Linked amounts from `refund` / `reimbursements` credits |
-| `refunds.linked_savings_funding_total` | Linked amounts from eligible savings-funded `transfers` credits on your primary spending account |
+| `frozen` | `true` for periods before 2027-01. Their figures were saved once and never change |
+| `budget`, `extra_money_in`, `spent`, `left_to_spend` | The four figures |
+| `waiting_for_cover[]` | `{id, description, date, category, status, amount, covered_amount, uncovered_amount, note}` for each waiting debit |
+| `waiting_for_cover_total` | Sum of their `uncovered_amount` |
+| `covers_total` | Covers on this period's debits only, not a lifetime total |
+| `upcoming_committed_unpaid` | Fixed budget not spent yet |
+| `tiers.fixed`, `tiers.disposable` | The figures per tier, with that tier's category `rows`. Extra money in belongs to `disposable` |
+| `rows[]` | One row per category with a budget or spending. `actual` is after covers. `tier` is `fixed`, `disposable` or `mixed` |
+| `credits[]` | Money in, with `covered_amount`, `extra_money_in` and the purchases it covers in `expenses[]` |
+| `totals` | The older names for `budget`, `spent` and `left_to_spend` |
 
 ### Notes
 
-- Rows appear only for categories with a budget or actual spending in the period; a zero-everything category is omitted.
-- Hidden transactions never count toward `actual`.
-- `totals.budgeted` includes unlinked refund/reimbursement credits as extra headroom — that is how the UI behaves, so comparisons stay consistent. Unlinked transfer credits never add headroom.
-- No budget configured → empty `rows` and zeroed `totals`/`refunds` (not an error).
+- The old `refunds` object is gone. Use `extra_money_in`, `covers_total` and `credits`.
+- A cover counts in its **debit's** period, whenever the money arrived.
+- In a saved period, total `spent` is before refunds while the tier and category figures are after them, because that is what the page showed at the time.
+- Hidden transactions never count.
+
+---
+
+## `GET /budget/period/{year}/{month}/pdf`
+
+One budget period as a PDF: the four figures, categories, covers, waiting debits and transactions. The website downloads the same file. Works with the read-only key and returns `budgethq-2027-01.pdf`.
+
+```bash
+curl -sOJ "https://budgethq.andrewallkin.com/api/external/budget/period/2027/1/pdf" \
+  -H "Authorization: Bearer bhq_YOUR_KEY"
+```
+
+Saved periods show their saved figures. Their transaction list shows the rows as they are now.
 
 ---
 
@@ -409,7 +410,11 @@ curl -s "https://budgethq.andrewallkin.com/api/external/transactions?category=re
 | `account_name` | Display name of the account |
 | `transaction_type` | `"DEBIT"` or `"CREDIT"` |
 | `amount` | Signed amount — debits are negative, credits positive |
-| `effective_amount` | Always positive. For debits: absolute amount minus linked refund offsets; for credits: absolute amount |
+| `effective_amount` | Always positive. The amount left after covers: still to be covered on a debit, still unused on a credit |
+| `uncovered_amount` | Same as `effective_amount` |
+| `waiting_for_cover`, `waiting_for_cover_note` | The debit stays out of Spent until covered, and why |
+| `receiving_account_id`, `receiving_account_source` | Which of the user's accounts a debit went to, and whether that was paired (`auto`) or chosen (`user`). `user` with no id means none of them |
+| `possible_duplicate_of_id` | Another row that may be the same transaction, or `null` |
 | `transaction_category` | Investec's own type label (`CardPurchases`, `Deposits`, `FeesAndInterest`, …) — not the BudgetHQ category |
 | `status` | `"POSTED"` or `"PENDING"` |
 | `category` | BudgetHQ category slug; `null` = uncategorized |
@@ -418,9 +423,9 @@ curl -s "https://budgethq.andrewallkin.com/api/external/transactions?category=re
 | `hidden` | `true` when hidden via the API or the UI |
 | `description` | Raw bank description |
 | `transaction_date` | `YYYY-MM-DD` |
-| `has_links` | `true` when any refund/reimbursement link touches this row |
-| `linked_credits` | On a debit: credits linked to it — `[{transaction_id, description, amount}]` (`amount` is the link amount) |
-| `linked_debits` | On a credit: debits it offsets — same shape |
+| `has_links` | `true` when this row covers, or is covered by, another |
+| `linked_credits` | On a debit: credits covering it: `[{transaction_id, description, amount}]` (`amount` is the covered amount) |
+| `linked_debits` | On a credit: debits it covers, same shape |
 
 ### Notes
 
@@ -430,7 +435,7 @@ curl -s "https://budgethq.andrewallkin.com/api/external/transactions?category=re
 - Hidden rows are excluded by default — pass `include_hidden=true` to see them, or `hidden_only=true` to audit only hidden rows. `hidden_count` is the number of hidden rows matching the same non-hidden filters.
 - `filters_applied` reports the effective `include_transfers`, `include_hidden`, and `include_pending` values used for the response.
 - Pending charges are stored separately from posted rows. Default lists exclude `status=PENDING` unless `include_pending=true`.
-- Pass-through funding uses `link_type=pass_through` on income credits. Savings funding uses `funded_by_manual_account_id` or `funded_by_investec_account_id` plus `funded_amount`. The primary spending account cannot be a funding source. Splits appear as `splits[]` and `is_split`.
+- Splits appear as `splits[]` and `is_split`. They hold categories only.
 - `category` and `transaction_category` are different things: filter on `category` (BudgetHQ slug), display `transaction_category` only as bank context.
 
 ---
@@ -449,59 +454,6 @@ curl -s "https://budgethq.andrewallkin.com/api/external/transactions/1234" \
 ### Response
 
 One transaction object (same shape as a list row). `404` if the id is not yours or does not exist.
-
----
-
-## `GET /transactions/link-candidates`
-
-Given a refund/reimbursement **credit**, find the debits it could offset. Powers the refund watcher: fetch credits, then ask for candidates.
-
-### Request
-
-```bash
-curl -s "https://budgethq.andrewallkin.com/api/external/transactions/link-candidates?credit_id=456" \
-  -H "Authorization: Bearer bhq_YOUR_KEY"
-```
-
-### Response
-
-```json
-{
-  "candidates": [
-    {
-      "id": 1234,
-      "transaction_type": "DEBIT",
-      "amount": -655.0,
-      "effective_amount": 655.0,
-      "description": "DISCOVERY HEALTH",
-      "transaction_date": "2026-10-14",
-      "match_score": 0.95,
-      "match_reasons": ["partial_amount", "within_14_days"],
-      "debit_remaining": 655.0
-    }
-  ]
-}
-```
-
-Each candidate is a full transaction payload plus `match_score`, `match_reasons`, and `debit_remaining`. Sorted by `match_score` descending.
-
-### Scoring
-
-| Tier | Condition | Base score |
-|------|-----------|------------|
-| `amount_exact` | Debit remaining within 1% of credit remaining | 0.8 |
-| `amount_near` | Within 10% | 0.6 |
-| `partial_amount` | Debit remaining is **larger** than credit remaining (e.g. R492.90 Discovery credit vs R655 debit) — a partial refund of a bigger expense | 0.3 |
-
-Final `match_score` = base + `0.2 ×` description similarity (0–1), rounded to 3 decimals. `match_reasons` also includes a date reason: `within_14_days` (credit ≤ 14 days after the debit) or `within_90_days`.
-
-### Notes
-
-- The credit must be a `CREDIT` categorised `refund` or `reimbursements`; otherwise `400`.
-- Candidates are debits dated within 90 days **back** from the credit date (and on or before it).
-- Debts already fully offset, fully used credits, and hidden debits are excluded.
-- A credit larger than a debit's remaining amount cannot match that debit (it would over-refund).
-- High `match_score` is a suggestion, not a decision — surface the candidates to the user before linking.
 
 ---
 
@@ -531,6 +483,7 @@ The updated transaction payload (same shape as `GET /transactions/{id}`).
 ### Notes
 
 - Sets `user_corrected: true`. These corrections feed BudgetHQ's self-learning rules, and `apply-rules` will never overwrite them.
+- A payment into a loan account is always `loan_repayment`. Another category returns `400`; change its receiving account first.
 - `404` if the transaction is not yours.
 
 ---
@@ -607,22 +560,40 @@ The updated transaction payload.
 
 ---
 
-## `PATCH /transactions/{id}/funding`
+## `PATCH /transactions/{id}/waiting-for-cover`
 
-Mark a debit as funded from a manual GoalSave account or an Investec savings account (full-access key). Pass `manual_account_id` **or** `investec_account_id`, plus optional `funded_amount`. Passing both ids returns `400`. The primary spending account is rejected. Clearing both ids removes funding.
+Keep a daily-account debit out of Spent and Safe to spend until money arrives for it (full-access key). Fully covering it clears the marker. Clearing it yourself after a partial cover counts the rest as Spent.
 
 ```bash
-curl -s -X PATCH "https://budgethq.andrewallkin.com/api/external/transactions/1375/funding" \
+curl -s -X PATCH "https://budgethq.andrewallkin.com/api/external/transactions/1234/waiting-for-cover" \
   -H "Authorization: Bearer bhq_YOUR_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"investec_account_id": 4, "funded_amount": 3143.60}'
+  -d '{"waiting_for_cover": true, "note": "Keean owes R200"}'
 ```
+
+For a pending charge, send `waiting_for_cover` and `waiting_for_cover_note` to `PATCH /pending-transactions/{pending_key}`. They carry over when it posts.
+
+---
+
+## `PATCH /transactions/{id}/receiving-account`
+
+BudgetHQ pairs money moved between the user's own accounts by amount and date (within one day). A payment into a **loan** account becomes `loan_repayment` and counts once as Spent. Any other move is `transfers`. Descriptions are never used.
+
+When more than one pairing fits, nothing is chosen and the payment appears in `ambiguous_payments` on the [reconcile endpoint](external-investec-api.md#reconciliation). Ask the user, then set it (full-access key):
+
+| Body | Meaning |
+|------|---------|
+| `{"account_id": 4}` | The money went to this account (BudgetHQ id, from `GET /investec/account-settings`) |
+| `{"account_id": null}` | It went to none of the user's accounts |
+| `{"automatic": true}` | Let BudgetHQ pair it again |
+
+Only posted debits from 2027-01 onwards can change.
 
 ---
 
 ## `POST /transaction-links`
 
-Link a refund, reimbursement, or eligible savings-funded transfer credit to the debit expense it offsets (full-access key). Partial and split links are allowed: one credit can offset several debits, and a debit can absorb several credits.
+Create a cover: money in that pays for all or part of a purchase (full-access key). One credit can cover several debits, and several credits can cover one debit. Only do this when the user says so.
 
 ### Request
 
@@ -637,9 +608,9 @@ curl -s -X POST "https://budgethq.andrewallkin.com/api/external/transaction-link
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `debit_transaction_id` | Yes | The expense being offset (must be a `DEBIT`) |
-| `credit_transaction_id` | Yes | The offset credit: `refund`, `reimbursements`, or an eligible `transfers` credit on your primary spending account (routine monthly funding and VF extra repayments are rejected) |
-| `amount` | No | Link amount. Defaults to whatever still fits on both sides: `min(credit remaining, debit remaining)` |
+| `debit_transaction_id` | Yes | The purchase, a `DEBIT` on the daily account |
+| `credit_transaction_id` | Yes | Any money into the daily account except `salary`, including transfers from your own savings |
+| `amount` | No | Amount covered. Defaults to whatever still fits on both sides: `min(credit remaining, debit remaining)` |
 
 ### Response
 
@@ -654,7 +625,7 @@ curl -s -X POST "https://budgethq.andrewallkin.com/api/external/transaction-link
 
 ### Notes
 
-- **Duplicate pair → `409` with `existing_link_id`.** If the same credit→debit pair is already linked you get:
+- **Duplicate pair → `409` with `existing_link_id`.** If the same credit→debit pair already has a cover you get:
 
   ```json
   {
@@ -667,13 +638,20 @@ curl -s -X POST "https://budgethq.andrewallkin.com/api/external/transaction-link
 
   This is **safe to retry**: if a create request times out, do not assume failure — retry it. A second attempt either creates the link or returns `409` + `existing_link_id`, never a duplicate. Inspect the pair afterwards via `GET /transactions/{id}` (`has_links` / `linked_credits` / `linked_debits`).
 - Requesting more than the unallocated credit or debit remaining → `400`.
-- Linking reduces the debit's `effective_amount` and its category's actual spending in `/budget/comparison`.
+- A cover lowers the debit's `effective_amount` and its category's spending in the debit's period.
+- `link_type` is still accepted from older callers and ignored.
+
+---
+
+## `PATCH /transaction-links/{link_id}`
+
+Change a cover (full-access key). Send any of `amount`, `debit_transaction_id` and `credit_transaction_id`. The same limits apply as when creating one.
 
 ---
 
 ## `DELETE /transaction-links/{link_id}`
 
-Unlink a refund link (full-access key).
+Remove a cover (full-access key).
 
 ### Request
 
@@ -684,12 +662,12 @@ curl -s -X DELETE "https://budgethq.andrewallkin.com/api/external/transaction-li
 
 ### Response
 
-`204 No Content` on success; `404` if the link id is not yours.
+`204 No Content` on success; `404` if the id is not yours.
 
 ### Notes
 
-- Unlinking restores the debit's full `effective_amount` and returns the amount to unlinked refund/reimbursement totals.
-- The transactions themselves are untouched — only the link is removed.
+- The purchase counts in full again, and the credit is free to use or counts as Extra money in.
+- The transactions themselves don't change.
 
 ---
 
@@ -725,7 +703,7 @@ curl -s -X POST "https://budgethq.andrewallkin.com/api/external/transactions/app
 | `from_date` / `to_date` | One of `rule_id` **or** a date range | `YYYY-MM-DD`; `to_date` is inclusive. Omitting both and giving no `rule_id` → `400` |
 | `dry_run` | No | Default `false`. `true` reports would-be changes without writing anything |
 
-Without `rule_id`, **all active rules** run (highest priority first). Hidden rows are never touched.
+Without `rule_id`, **all active rules** run (highest priority first). Hidden rows, own-account moves and loan payments are never touched.
 
 ### Response (dry run)
 
@@ -794,23 +772,17 @@ curl -s "$BASE/transactions?category=uncategorized&from_date=2026-09-22&to_date=
 
 Offer to classify each row via `PATCH /transactions/{id}/category` (or batch via `PATCH /transactions/categories`).
 
-### Refund workflow (the refund watcher)
+### "That R675 from savings was for the cleaner"
 
 ```bash
-# 1. Fetch unlinked refund credits (read-only key is enough to watch)
-curl -s "$BASE/transactions?category=refund&from_date=2026-09-22" -H "Authorization: Bearer $KEY" | jq .
-
-# 2. Pick a credit (e.g. R492.90 Discovery refund, id 456) and get candidates
-curl -s "$BASE/transactions/link-candidates?credit_id=456" -H "Authorization: Bearer $KEY" | jq .
-
-# 3. Link the best candidate to the R655 original debit (full-access key)
+# The user named both sides, so find them and create the cover
 curl -s -X POST "$BASE/transaction-links" \
   -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
-  -d '{"debit_transaction_id": 1234, "credit_transaction_id": 456, "amount": 492.90}' | jq .
+  -d '{"debit_transaction_id": 1477, "credit_transaction_id": 1482, "amount": 675}' | jq .
 ```
 
-- On a timeout, **retry step 3** — a duplicate pair returns `409` with `existing_link_id` instead of creating a second link.
-- Do the same for `?category=reimbursements` credits (expense claims, friends paying you back).
+- On a timeout, **retry**: a duplicate pair returns `409` with `existing_link_id` instead of creating a second cover.
+- To list money in that isn't used yet, read `credits[]` from `/budget/comparison` and ask the user what it was for. Don't suggest matches.
 
 ### Bulk classification
 
@@ -829,7 +801,7 @@ Check `results[]`: `status: "ok"` rows are done; `status: "error"` rows failed (
 ### Rules: dry-run first, and the DISC MEMB gotcha
 
 - A typical user rule is **CREDIT-only, description contains `REFUND`** → `refund`. It matches descriptions like `REFUND 49290 DISCOVERY`.
-- **`DISC MEMB` descriptions (Discovery medical aid) do not contain the word `REFUND`** — that rule will never match them. A separate `reimbursements` rule for `DISC MEMB` credits is the user's to create in the Banking UI (rules are not creatable over this API). Say so when you spot unlinked `DISC MEMB` credits.
+- **`DISC MEMB` descriptions (Discovery medical aid) do not contain the word `REFUND`** — that rule will never match them. A separate `reimbursements` rule for `DISC MEMB` credits is the user's to create in the Banking UI (rules are not creatable over this API). Say so when you spot `DISC MEMB` credits.
 - Bot convention: always `POST /transactions/apply-rules` with `dry_run: true`, show the user the `changes` and `skipped_user_corrected` lists, then apply with `dry_run: false` on confirmation.
 
 Example Grok prompt context:
@@ -837,9 +809,9 @@ Example Grok prompt context:
 ```
 You are my Private Banker. Use the BudgetHQ external API at
 https://budgethq.andrewallkin.com/api/external with my read-only key for
-reading (summary, comparison, transactions, link-candidates) and my
-full-access key only when I explicitly ask to classify, hide, link, or
-apply rules. Never delete anything — hide instead. Dry-run apply-rules
+reading (summary, comparison, transactions, PDF) and my
+full-access key only when I explicitly ask to classify, hide, cover, or
+apply rules. Never suggest what a credit covers; ask me. Never delete anything — hide instead. Dry-run apply-rules
 before applying. Remember DISC MEMB credits need a reimbursements rule;
 the REFUND rule will not catch them.
 ```
@@ -893,10 +865,12 @@ The external API has **no delete endpoint for transactions** — a bot cannot re
 Returns the remaining disposable budget for the current period:
 
 - `disposable_budget`
-- `posted_disposable_spend`
+- `extra_money_in`
+- `posted_disposable_spend`, after covers
 - `pending_disposable_spend` (dismissed and expired holds excluded)
-- `upcoming_committed_unpaid` (fixed-tier remainder, shown separately)
-- `safe_to_spend` = disposable budget − posted disposable spend − pending disposable spend
+- `upcoming_committed_unpaid` (fixed budget not spent yet, shown separately)
+- `waiting_for_cover` and `waiting_for_cover_total`, posted and pending, which aren't subtracted
+- `safe_to_spend` = disposable budget + extra money in − posted disposable spend − pending disposable spend
 - `days_left_in_period`
 
 This figure never reads Investec available balance or overdraft.
@@ -907,13 +881,13 @@ This figure never reads Investec available balance or overdraft.
 
 The API is deliberately scoped:
 
-- **No external delete** — the API cannot delete transactions (hide, not delete) or links to transactions. `DELETE` exists only for refund links.
+- **No external delete** — the API cannot delete transactions (hide, not delete), but it can remove covers, rules, custom period dates and duplicate warnings.
 - **Budget writes are limited** — a full-access key can set custom period dates and patch individual budget lines. Replacing a whole plan still happens in the UI.
 - **Rule CRUD is available** — `GET/POST /rules` and `PATCH/DELETE /rules/{id}` let a full-access key manage categorisation rules. `apply-rules` still executes them over history.
 - **Pending charges are stored** — `GET /pending-transactions` lists holds ingested by sync. On-demand Investec ingestion lives on the [External Investec API](external-investec-api.md) (`POST /sync`).
 - **Manual bank accounts have no transactions** — they are balance-only, so only Investec-linked accounts produce rows here.
 - **No pagination guarantees beyond `limit`/`offset`** — no cursors or next-page links; paginate over `from_date`/`to_date` windows.
-- No CSV/PDF export, no Investec account management (connect/disconnect), no multi-user access — data is scoped to the key's owner. Manual bank accounts (create and balance updates, no delete) are managed via the separate [External Manual Accounts API](external-manual-accounts-api.md).
+- No CSV export, no Investec account management (connect/disconnect), no multi-user access — data is scoped to the key's owner. Manual bank accounts (create, balance and type, no delete) are managed via the separate [External Manual Accounts API](external-manual-accounts-api.md).
 
 ---
 

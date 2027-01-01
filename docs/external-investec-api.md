@@ -118,7 +118,17 @@ Works with the read-only key and writes nothing. `account_id` is the BudgetHQ ac
 | `running_balance_mismatches` | Matched rows whose stored running balance differs. Doesn't affect `in_sync` |
 | `hidden_duplicate_pairs` | A visible row, its hidden duplicate, and `final_id_held_by`: `visible`, `hidden` or `null` |
 | `ambiguous_matches` | Feed rows with several possible stored rows |
+| `ambiguous_payments` | Payments that could have gone to more than one of the user's accounts, with the possible `candidates`. Nothing is chosen; see [receiving account](external-budget-transactions-api.md#patch-transactionsidreceiving-account). Doesn't affect `in_sync` |
 | `latest_balance_match` | Newest stored running balance against the live balance. `null` unless the range ends today |
+
+### Account types
+
+| Method | Path | Key | Purpose |
+|--------|------|-----|---------|
+| `GET` | `/account-settings` | read-only | BudgetHQ account ids, names, `is_primary` and `account_type`. Doesn't call Investec |
+| `PATCH` | `/account-settings/{account_id}` | full-access | Body `{"account_type": "loan"}`: `transactional`, `savings` or `loan` |
+
+Money paid into a `loan` account counts as spending. Changing a type updates the current and future periods, never saved ones. The primary account is always `transactional`.
 
 ---
 
@@ -193,6 +203,6 @@ POST /api/external/investec/accounts/{account_id}/payments
 
 ## Related
 
-- [External Budget & Transactions API](external-budget-transactions-api.md) — stored transactions, categories, and refund links. That API does not call Investec live and cannot queue a payment.
+- [External Budget & Transactions API](external-budget-transactions-api.md) — stored transactions, categories, and covers. That API does not call Investec live and cannot queue a payment.
 - [External Investments API](external-investments-api.md) — investment sleeve balances.
 - [External Manual Accounts API](external-manual-accounts-api.md) — balance-only accounts that are not Investec accounts.
