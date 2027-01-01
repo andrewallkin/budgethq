@@ -704,7 +704,7 @@ export default function BankTransactions() {
                         </button>
                         <button type="button" onClick={() => setShowExportModal(true)} className={paperBtnGhost}>
                             <Download className="h-4 w-4" aria-hidden="true" />
-                            Export
+                            Export PDF
                         </button>
                     </>
                 }
@@ -1310,9 +1310,6 @@ export default function BankTransactions() {
             <TransactionExportModal
                 isOpen={showExportModal}
                 onClose={() => setShowExportModal(false)}
-                accounts={accounts}
-                initialFromDate={filters.from_date}
-                initialToDate={filters.to_date}
             />
 
             <PaperDialog

@@ -132,34 +132,6 @@ def count_hidden_transactions(
     return build_transactions_query(db, user_id, **filters).count()
 
 
-def parse_date_param(value: str, field_name: str) -> datetime:
-    try:
-        return datetime.strptime(value, "%Y-%m-%d")
-    except ValueError as exc:
-        raise ValueError(f"Invalid {field_name}: expected YYYY-MM-DD") from exc
-
-
-def get_user_accounts_for_export(
-    db: Session,
-    user_id: int,
-    account_ids: List[int],
-) -> List[models.InvestecAccount]:
-    """Return active accounts owned by the user matching the given IDs."""
-    unique_ids = list(dict.fromkeys(account_ids))
-    accounts = (
-        db.query(models.InvestecAccount)
-        .filter(
-            models.InvestecAccount.user_id == user_id,
-            models.InvestecAccount.id.in_(unique_ids),
-            models.InvestecAccount.is_active.is_(True),
-        )
-        .all()
-    )
-    if len(accounts) != len(unique_ids):
-        return []
-    return sorted(accounts, key=lambda a: a.id)
-
-
 def daily_account_ids(db: Session, user_id: int) -> set[int]:
     """The daily spending account, or every account when none is marked primary."""
     rows = (

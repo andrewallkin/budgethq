@@ -16,6 +16,7 @@ from ..budget_plans import (
     start_day_for_user,
 )
 from ..frozen_periods import is_before_live
+from ..period_pdf import period_pdf_response
 from ..payslip_budget import monthly_budget_income_for_user
 from ..transaction_categories import BUDGET_TRANSACTION_CATEGORIES
 
@@ -483,6 +484,17 @@ async def get_budget_comparison(
     if year is None:
         year, month = get_current_period_for_user(db, current_user, date.today())[2:]
     return period_figures(db, current_user, year, month)
+
+
+@router.get("/period/{year}/{month}/pdf")
+async def get_period_pdf(
+    year: int,
+    month: int,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(database.get_db),
+):
+    """One budget period as a PDF, with the same figures as Budget Analysis."""
+    return period_pdf_response(db, current_user, year, month)
 
 
 @router.get("/safe-to-spend")

@@ -24,6 +24,7 @@ from ..external_transactions import (
     transaction_payload,
 )
 from ..own_account_moves import set_receiving_account
+from ..period_pdf import period_pdf_response
 from ..payslip_budget import monthly_budget_income_for_user
 from ..rule_application import apply_rules_to_history
 from ..transaction_categories import (
@@ -169,6 +170,17 @@ async def get_external_budget_comparison(
         _, _, year, month = get_current_period_for_user(db, current_user, date.today())
 
     return period_figures(db, current_user, year, month)
+
+
+@router.get("/budget/period/{year}/{month}/pdf")
+async def get_external_period_pdf(
+    year: int,
+    month: int,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key),
+    db: Session = Depends(database.get_db),
+):
+    """The same PDF the website downloads for one budget period."""
+    return period_pdf_response(db, current_user, year, month)
 
 
 @router.get("/budget-transactions/docs", response_class=PlainTextResponse)

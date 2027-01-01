@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import axios from 'axios'
-import { AlertTriangle, ChevronDown, ChevronRight, Info, Lock } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronRight, Download, Info, Lock } from 'lucide-react'
 import BlurredValue from '../components/BlurredValue'
 import { useAuth } from '../context/AuthContext'
 import { formatCurrency, formatPercent } from '../utils/numberFormatting'
@@ -11,6 +11,7 @@ import { BankingLoading, BankingPageHeader } from '../components/BankingNav'
 import { PeriodSwitcher, monthKeyFromParts } from '../components/PeriodSwitcher'
 import { budgetPlanStatus } from '../utils/budgetPlanStatus'
 import TransactionDetailsModal from '../components/TransactionDetailsModal'
+import TransactionExportModal from '../components/TransactionExportModal'
 import {
     PAPER_BUDGET_COLORS,
     PAPER_CHART,
@@ -254,6 +255,7 @@ export default function BudgetAnalysis() {
     const [currentPeriodKey, setCurrentPeriodKey] = useState(null)
     const [expandedRow, setExpandedRow] = useState(null)
     const [openTransaction, setOpenTransaction] = useState(null)
+    const [exporting, setExporting] = useState(false)
     const latestRequest = useRef(0)
 
     const goToCurrentPeriod = useCallback(async () => {
@@ -467,7 +469,15 @@ export default function BudgetAnalysis() {
                     `${formatPeriodRange(figures.period.from_date, figures.period.to_date)}.`,
                     figures.frozen ? '' : budgetPlanStatus(plan, { includeSaved: false }),
                 ].filter(Boolean).join(' ')}
-                actions={periodActions}
+                actions={
+                    <>
+                        {periodActions}
+                        <button type="button" onClick={() => setExporting(true)} className={paperBtnGhost}>
+                            <Download className="h-4 w-4" aria-hidden="true" />
+                            Export PDF
+                        </button>
+                    </>
+                }
             />
 
             {errorCard}
@@ -755,6 +765,8 @@ export default function BudgetAnalysis() {
                     </ul>
                 )}
             </PaperCard>
+
+            <TransactionExportModal isOpen={exporting} onClose={() => setExporting(false)} initialPeriod={selectedMonth} />
 
             <TransactionDetailsModal
                 isOpen={Boolean(openTransaction)}
