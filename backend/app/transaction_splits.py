@@ -1,10 +1,11 @@
-"""Replace and apply per-transaction category/funding splits."""
+"""Replace and apply per-transaction category splits."""
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from . import models
 from .transaction_categories import is_valid_category
+from .transaction_mutations import reject_funding_fields
 from .utils import get_sast_now
 
 
@@ -48,42 +49,7 @@ def replace_splits(db: Session, user_id: int, transaction_id: int, splits: list[
         if not category or not is_valid_category(category):
             raise HTTPException(status_code=400, detail="Each split needs a valid category")
         total += amount
-        funded_id = item.get("funded_by_manual_account_id")
-        investec_funded_id = item.get("funded_by_investec_account_id")
-        if funded_id and investec_funded_id:
-            raise HTTPException(
-                status_code=400,
-                detail="A split can be funded by a manual account or an Investec account, not both",
-            )
-        if funded_id:
-            account = (
-                db.query(models.ManualBankAccount)
-                .filter(
-                    models.ManualBankAccount.id == funded_id,
-                    models.ManualBankAccount.user_id == user_id,
-                )
-                .first()
-            )
-            if not account:
-                raise HTTPException(status_code=404, detail="Manual account not found")
-            if getattr(account, "is_archived", False):
-                raise HTTPException(status_code=400, detail="Archived manual accounts cannot fund transactions")
-        if investec_funded_id:
-            investec_account = (
-                db.query(models.InvestecAccount)
-                .filter(
-                    models.InvestecAccount.id == investec_funded_id,
-                    models.InvestecAccount.user_id == user_id,
-                )
-                .first()
-            )
-            if not investec_account:
-                raise HTTPException(status_code=404, detail="Investec account not found")
-            if getattr(investec_account, "is_primary", False):
-                raise HTTPException(
-                    status_code=400,
-                    detail="The primary spending account cannot fund transactions",
-                )
+        reject_funding_fields(item)
         cleaned.append(item | {"amount": amount, "category": category})
     if abs(total - abs(txn.amount or 0)) > 0.01:
         raise HTTPException(status_code=400, detail="Split amounts must sum to the transaction amount")
@@ -99,8 +65,6 @@ def replace_splits(db: Session, user_id: int, transaction_id: int, splits: list[
             transaction_id=transaction_id,
             amount=item["amount"],
             category=item["category"],
-            funded_by_manual_account_id=item.get("funded_by_manual_account_id"),
-            funded_by_investec_account_id=item.get("funded_by_investec_account_id"),
             note=item.get("note"),
             created_at=get_sast_now(),
         )
@@ -115,8 +79,6 @@ def serialize_split(row: models.TransactionSplit) -> dict:
         "id": row.id,
         "amount": row.amount,
         "category": row.category,
-        "funded_by_manual_account_id": row.funded_by_manual_account_id,
-        "funded_by_investec_account_id": getattr(row, "funded_by_investec_account_id", None),
         "note": row.note,
     }
 

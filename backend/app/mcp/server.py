@@ -17,9 +17,9 @@ from app.mcp.oauth_provider import SCOPE, OwnerOAuthProvider, metadata_url
 INSTRUCTIONS = (
     "Tools for the connected BudgetHQ owner. Each tool returns the same JSON as the "
     "external API: investments_summary, investments_composition, categories, budget_summary, "
-    "budget_comparison, transactions_link_candidates, list_transactions, get_transaction, "
+    "budget_comparison, list_transactions, get_transaction, "
     "patch_transactions_categories, patch_transaction_category, patch_transaction_hidden, "
-    "post_apply_rules, post_transaction_link, delete_transaction_link, list_manual_accounts, "
+    "post_apply_rules, post_transaction_link, patch_transaction_link, patch_waiting_for_cover, delete_transaction_link, list_manual_accounts, "
     "get_manual_account, post_manual_account, patch_manual_account, Investec banking tools, "
     "and Google Sheets investment tools (list_sheets_portfolios, holdings, trades, cash, "
     "prices, TFSA contributions, history, performance, rebalance). "

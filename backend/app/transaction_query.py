@@ -25,6 +25,7 @@ def build_transactions_query(
     hidden_only: bool = False,
     include_pending: bool = False,
     status: Optional[str] = None,
+    waiting_for_cover: Optional[bool] = None,
 ) -> Query:
     """Build a filtered BankTransaction query scoped to the user.
 
@@ -80,6 +81,9 @@ def build_transactions_query(
                 models.BankTransaction.category != "transfers",
             )
         )
+
+    if waiting_for_cover is not None:
+        query = query.filter(models.BankTransaction.waiting_for_cover.is_(waiting_for_cover))
 
     if hidden_only:
         query = query.filter(models.BankTransaction.hidden.is_(True))
@@ -154,6 +158,16 @@ def get_user_accounts_for_export(
     if len(accounts) != len(unique_ids):
         return []
     return sorted(accounts, key=lambda a: a.id)
+
+
+def daily_account_ids(db: Session, user_id: int) -> set[int]:
+    """The daily spending account, or every account when none is marked primary."""
+    rows = (
+        db.query(models.InvestecAccount.id, models.InvestecAccount.is_primary)
+        .filter(models.InvestecAccount.user_id == user_id)
+        .all()
+    )
+    return {row.id for row in rows if row.is_primary} or {row.id for row in rows}
 
 
 def account_display_name(account: models.InvestecAccount) -> str:

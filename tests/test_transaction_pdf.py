@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from app.transaction_budget_summary import BudgetComparisonRow, BudgetComparisonSummary, compute_actual_spending
 from app.transaction_categories import category_label
-from app.transaction_links import compute_offset_totals
+from app.transaction_budget_summary import compute_offset_totals
 from app.transaction_pdf import ExportTransactionRow, build_transactions_pdf
 from app.transaction_query import build_transactions_query, parse_date_param
 

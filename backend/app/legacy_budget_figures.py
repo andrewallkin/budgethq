@@ -440,6 +440,8 @@ def _api_actuals(transactions, period: LegacyPeriod, use_funding: bool) -> dict[
             unfunded_total = sum(abs(split.amount or 0.0) for split in unfunded)
             offset = min(covered, unfunded_total)
             for split in unfunded:
+                if split.category == "transfers":
+                    continue  # never spending, but it still used up part of the covers
                 amount = abs(split.amount or 0.0)
                 category = split.category if split.category in totals else "uncategorized"
                 totals[category] += amount - (offset * amount / unfunded_total if unfunded_total else 0.0)

@@ -89,19 +89,9 @@ def test_list_excludes_hidden_and_serializes_links():
     assert row["effective_amount"] == 0.0
 
 
-class TestLinkCandidatesRouteOrdering:
-    def test_link_candidates_not_swallowed_by_id_route(self):
-        # GET /transactions/link-candidates without credit_id must hit the
-        # link-candidates handler (422 naming the missing param), not the
-        # /transactions/{transaction_id} route (which would 422 on
-        # "link-candidates" as transaction_id).
-        db = MagicMock()
-        with patch("app.external_transactions.build_transactions_query", return_value=None):
-            client = _make_client(db, MagicMock(id=1))
-            response = client.get("/api/external/transactions/link-candidates")
-        assert response.status_code == 422
-        detail = str(response.json())
-        assert "credit_id" in detail
+def test_link_candidates_is_gone():
+    response = _make_client(MagicMock(), MagicMock(id=1)).get("/api/external/transactions/link-candidates?credit_id=1")
+    assert response.status_code == 404
 
 
 def test_status_filter_param_accepted():

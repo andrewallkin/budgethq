@@ -9,12 +9,9 @@ from . import models
 from .budget_plans import load_resolved_plan
 from .payslip_budget import monthly_budget_income_for_user
 from .transaction_categories import EARNINGS_CATEGORIES, category_label
-from .transaction_links import (
-    compute_offset_totals,
-    goalsave_funded_amount,
-    load_user_transaction_links,
-    split_is_funded,
-)
+from .transaction_links import load_user_transaction_links
+
+OFFSET_CATEGORIES = {"refund", "reimbursements"}
 
 COMPARISON_CATEGORIES = [
     "groceries",
@@ -68,6 +65,83 @@ class BudgetComparisonSummary:
     @property
     def unlinked_offset_total(self) -> float:
         return self.unlinked_refund_total + self.unlinked_reimbursement_total
+
+
+def _linked_amount_by_credit_id(links: Iterable[models.TransactionLink]) -> dict[int, float]:
+    totals: dict[int, float] = {}
+    for link in links:
+        totals[link.credit_transaction_id] = totals.get(link.credit_transaction_id, 0.0) + link.amount
+    return totals
+
+
+@dataclass
+class OffsetTotals:
+    unlinked_refund_total: float
+    unlinked_reimbursement_total: float
+    linked_refund_reimbursement_offset_total: float
+    linked_savings_funding_total: float
+    linked_pass_through_total: float
+    reimbursements_total: float
+
+    @property
+    def linked_offset_total(self) -> float:
+        return self.linked_refund_reimbursement_offset_total + self.linked_savings_funding_total
+
+
+def _linked_offset_breakdown(links: Iterable[models.TransactionLink]) -> tuple[float, float, float]:
+    refund_reimb = 0.0
+    savings_funding = 0.0
+    pass_through = 0.0
+    for link in links:
+        if getattr(link, "link_type", "offset") == "pass_through":
+            pass_through += link.amount
+            continue
+        credit = getattr(link, "credit_transaction", None)
+        category = credit.category if credit is not None else None
+        if category == "transfers":
+            savings_funding += link.amount
+        else:
+            refund_reimb += link.amount
+    return refund_reimb, savings_funding, pass_through
+
+
+def compute_offset_totals(
+    transactions: Iterable,
+    links: Iterable[models.TransactionLink],
+) -> OffsetTotals:
+    """
+    Headroom boost applies only to unlinked refund and reimbursement credits.
+    Linked savings-funded transfers offset spend but never add budget headroom.
+    """
+    allocated_by_credit = _linked_amount_by_credit_id(links)
+    linked_refund_reimb, linked_savings, linked_pass_through = _linked_offset_breakdown(links)
+
+    unlinked_refund_total = 0.0
+    unlinked_reimbursement_total = 0.0
+    reimbursements_total = 0.0
+
+    for txn in transactions:
+        if txn.transaction_type != "CREDIT" or txn.category not in OFFSET_CATEGORIES:
+            continue
+        amount = abs(txn.amount)
+        if txn.category == "reimbursements":
+            reimbursements_total += amount
+        unallocated = amount - allocated_by_credit.get(txn.id, 0.0)
+        if unallocated <= 1e-9:
+            continue
+        if txn.category == "refund":
+            unlinked_refund_total += unallocated
+        elif txn.category == "reimbursements":
+            unlinked_reimbursement_total += unallocated
+
+    return OffsetTotals(
+        unlinked_refund_total=unlinked_refund_total,
+        unlinked_reimbursement_total=unlinked_reimbursement_total,
+        linked_refund_reimbursement_offset_total=linked_refund_reimb,
+        linked_savings_funding_total=linked_savings,
+        linked_pass_through_total=linked_pass_through,
+        reimbursements_total=reimbursements_total,
+    )
 
 
 def _empty_category_totals() -> dict[str, float]:
@@ -126,7 +200,7 @@ def compute_actual_spending(
     linked_by_debit = _linked_totals_by_debit(links)
 
     for txn in transactions:
-        if getattr(txn, "hidden", False):
+        if getattr(txn, "hidden", False) or getattr(txn, "waiting_for_cover", False):
             continue
         if getattr(txn, "status", None) == "PENDING":
             continue
@@ -135,23 +209,19 @@ def compute_actual_spending(
             for split in splits:
                 cat = split.category if split.category in totals else "uncategorized"
                 amount = abs(split.amount or 0.0)
-                if split_is_funded(split):
-                    continue
                 totals[cat] += amount
             continue
         if not txn.category:
             if txn.transaction_type == "DEBIT":
                 linked = linked_by_debit.get(getattr(txn, "id", None), 0.0)
-                funded = goalsave_funded_amount(txn)
-                totals["uncategorized"] += max(0.0, abs(txn.amount) - linked - funded)
+                totals["uncategorized"] += max(0.0, abs(txn.amount) - linked)
         elif txn.category in EARNINGS_CATEGORIES:
             if txn.transaction_type == "CREDIT":
                 totals["income"] += txn.amount
         elif txn.category in totals:
             if txn.transaction_type == "DEBIT":
                 linked = linked_by_debit.get(getattr(txn, "id", None), 0.0)
-                funded = goalsave_funded_amount(txn)
-                totals[txn.category] += max(0.0, abs(txn.amount) - linked - funded)
+                totals[txn.category] += max(0.0, abs(txn.amount) - linked)
 
     if links is not None:
         totals = _apply_split_linked_offsets(totals, transactions, links, splits_by_txn)
@@ -176,9 +246,7 @@ def _apply_split_linked_offsets(totals, transactions, links, splits_by_txn) -> d
         debit = debit_by_id.get(debit_id)
         if not splits or debit is None or linked <= 0:
             continue
-        unfunded = [
-            split for split in splits if not split_is_funded(split)
-        ]
+        unfunded = splits
         unfunded_total = sum(abs(split.amount or 0.0) for split in unfunded)
         if unfunded_total <= 0:
             continue
@@ -188,26 +256,6 @@ def _apply_split_linked_offsets(totals, transactions, links, splits_by_txn) -> d
             cat = split.category if split.category in adjusted else "uncategorized"
             adjusted[cat] = max(0.0, adjusted[cat] - share)
     return adjusted
-
-
-def goalsave_funded_total_for(transactions, splits_by_txn=None) -> float:
-    splits_by_txn = splits_by_txn or {}
-    total = 0.0
-    for txn in transactions:
-        if txn.transaction_type != "DEBIT" or getattr(txn, "hidden", False):
-            continue
-        if getattr(txn, "status", None) == "PENDING":
-            continue
-        splits = splits_by_txn.get(getattr(txn, "id", None)) or []
-        if splits:
-            total += sum(
-                abs(split.amount or 0.0)
-                for split in splits
-                if split_is_funded(split)
-            )
-        else:
-            total += goalsave_funded_amount(txn)
-    return total
 
 
 def build_budget_comparison(
@@ -269,7 +317,6 @@ def build_budget_comparison(
         linked_refund_reimbursement_offset_total=offsets.linked_refund_reimbursement_offset_total,
         linked_savings_funding_total=offsets.linked_savings_funding_total,
         linked_pass_through_total=offsets.linked_pass_through_total,
-        goal_save_funded_total=goalsave_funded_total_for(transaction_list, splits_by_txn),
         reimbursements_total=offsets.reimbursements_total,
         tiers=_build_tiers(db, user_id, rows, year, month),
     )
@@ -284,13 +331,13 @@ def build_safe_to_spend(db: Session, user_id: int, transactions, pending_transac
     shares = _category_tier_shares(db, user_id, year, month)
     pending_spend = 0.0
     for txn in pending_transactions:
-        if getattr(txn, "hidden", False) or txn.transaction_type != "DEBIT":
+        if getattr(txn, "hidden", False) or getattr(txn, "waiting_for_cover", False) or txn.transaction_type != "DEBIT":
             continue
         category = txn.category or "uncategorized"
         disposable_share = shares.get(category, {"disposable": 1.0, "fixed": 0.0})["disposable"]
         if disposable_share <= 0:
             continue
-        pending_spend += max(0.0, abs(txn.amount or 0.0) - goalsave_funded_amount(txn)) * disposable_share
+        pending_spend += max(0.0, abs(txn.amount or 0.0)) * disposable_share
     upcoming = max(0.0, float(fixed.get("budgeted") or 0.0) - float(fixed.get("spent") or 0.0))
     safe_to_spend = 0.0 if summary is None else disposable_budget - posted_spend - pending_spend
     return {

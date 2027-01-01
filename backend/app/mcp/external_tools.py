@@ -180,11 +180,6 @@ def budget_comparison(period: str | None = None) -> dict:
     return invoke_external(external_budget.get_external_budget_comparison, period=period)
 
 
-def transactions_link_candidates(credit_id: int) -> dict:
-    """Same payload as GET /api/external/transactions/link-candidates."""
-    return invoke_external(external_budget.get_external_link_candidates, credit_id=credit_id)
-
-
 def list_transactions(
     from_date: str | None = None,
     to_date: str | None = None,
@@ -274,6 +269,23 @@ def post_transaction_link(
         amount=amount,
     )
     return invoke_external(external_budget.post_external_transaction_link, body=body)
+
+
+def patch_transaction_link(link_id: int, amount: float) -> dict:
+    """Same payload as PATCH /api/external/transaction-links/{link_id}."""
+    return invoke_external(
+        external_budget.patch_external_transaction_link, link_id=link_id, body=ExternalLinkCreate(amount=amount)
+    )
+
+
+def patch_waiting_for_cover(transaction_id: int, waiting_for_cover: bool, note: str | None = None) -> dict:
+    """Same payload as PATCH /api/external/transactions/{transaction_id}/waiting-for-cover."""
+    body: dict[str, Any] = {"waiting_for_cover": waiting_for_cover}
+    if note is not None:
+        body["note"] = note
+    return invoke_external(
+        external_budget.patch_external_waiting_for_cover, transaction_id=transaction_id, body=body
+    )
 
 
 def delete_transaction_link(link_id: int) -> dict:
@@ -897,7 +909,6 @@ TOOL_ROUTE_HANDLERS: dict[str, Callable[..., Any]] = {
     "categories": external_budget.get_external_categories,
     "budget_summary": external_budget.get_external_budget_summary,
     "budget_comparison": external_budget.get_external_budget_comparison,
-    "transactions_link_candidates": external_budget.get_external_link_candidates,
     "list_transactions": external_budget.get_external_transactions,
     "get_transaction": external_budget.get_external_transaction,
     "patch_transactions_categories": external_budget.patch_external_transaction_categories,
@@ -905,6 +916,8 @@ TOOL_ROUTE_HANDLERS: dict[str, Callable[..., Any]] = {
     "patch_transaction_hidden": external_budget.patch_external_transaction_hidden,
     "post_apply_rules": external_budget.post_external_apply_rules,
     "post_transaction_link": external_budget.post_external_transaction_link,
+    "patch_transaction_link": external_budget.patch_external_transaction_link,
+    "patch_waiting_for_cover": external_budget.patch_external_waiting_for_cover,
     "delete_transaction_link": external_budget.delete_external_transaction_link,
     "list_manual_accounts": external_manual_accounts.list_external_manual_accounts,
     "get_manual_account": external_manual_accounts.get_external_manual_account,
@@ -951,7 +964,6 @@ def register_external_tools(mcp: FastMCP) -> None:
         categories,
         budget_summary,
         budget_comparison,
-        transactions_link_candidates,
         list_transactions,
         get_transaction,
         list_manual_accounts,
@@ -973,6 +985,8 @@ def register_external_tools(mcp: FastMCP) -> None:
 
     mcp.tool(annotations=PATCH)(patch_transactions_categories)
     mcp.tool(annotations=PATCH)(patch_transaction_category)
+    mcp.tool(annotations=PATCH)(patch_transaction_link)
+    mcp.tool(annotations=PATCH)(patch_waiting_for_cover)
     mcp.tool(annotations=PATCH)(patch_transaction_hidden)
     mcp.tool(annotations=PATCH)(patch_manual_account)
     mcp.tool(annotations=PATCH)(patch_sheets_portfolio)

@@ -23,7 +23,6 @@ from ..external_transactions import (
     transaction_payload,
 )
 from ..payslip_budget import monthly_budget_income_for_user
-from ..refund_matching import find_link_candidates
 from ..rule_application import apply_rules_to_history
 from ..transaction_budget_summary import build_budget_comparison
 from ..transaction_categories import (
@@ -37,20 +36,20 @@ from ..transaction_links import (
     create_transaction_link,
     delete_transaction_link,
     get_links_for_transaction,
+    update_transaction_link,
 )
-from ..transaction_mutations import clear_duplicate_warning, set_transaction_category, set_transaction_funding, set_transaction_hidden
+from ..transaction_mutations import (
+    clear_duplicate_warning,
+    set_transaction_category,
+    set_transaction_hidden,
+    set_waiting_for_cover,
+)
 from ..transaction_query import build_transactions_query
 
 router = APIRouter(prefix="/external", tags=["external"])
 
-# Task 10 ordering constraint: GET /transactions/link-candidates MUST stay
-# registered above the /transactions/{transaction_id} routes, or the
-# {transaction_id} path param will shadow "link-candidates".
-#
-# (Transaction read routes are registered at the end of this module, in the
-# required order: link-candidates, list, then {transaction_id}. Write PATCH
-# routes follow the reads, with the batch /transactions/categories route
-# registered above the /transactions/{transaction_id}/... PATCH routes.)
+# The batch /transactions/categories route must stay above the
+# /transactions/{transaction_id}/... PATCH routes.
 
 _DOCS_CANDIDATES = (
     Path(__file__).resolve().parents[2] / "docs" / "external-budget-transactions-api.md",
@@ -255,27 +254,6 @@ async def get_external_budget_docs():
     raise HTTPException(status_code=404, detail="External budget API documentation not found")
 
 
-@router.get("/transactions/link-candidates")
-async def get_external_link_candidates(
-    credit_id: int = Query(...),
-    current_user: models.User = Depends(auth.get_user_from_external_api_key),
-    db: Session = Depends(database.get_db),
-):
-    """Debit candidates that a refund/reimbursement credit could offset."""
-    candidates = find_link_candidates(db, current_user.id, credit_id)
-    return {
-        "candidates": [
-            {
-                **transaction_payload(c["transaction"]),
-                "match_score": c["match_score"],
-                "match_reasons": c["match_reasons"],
-                "debit_remaining": c["debit_remaining"],
-            }
-            for c in candidates
-        ]
-    }
-
-
 @router.get("/transactions")
 async def get_external_transactions(
     from_date: Optional[str] = None,
@@ -290,6 +268,7 @@ async def get_external_transactions(
     include_hidden: bool = False,
     hidden_only: bool = False,
     include_pending: bool = False,
+    waiting_for_cover: Optional[bool] = None,
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     current_user: models.User = Depends(auth.get_user_from_external_api_key),
@@ -316,13 +295,12 @@ async def get_external_transactions(
         transaction_type=transaction_type, status=status, search=search,
         account_ids=effective_account_ids, include_transfers=resolved_include_transfers,
         include_hidden=include_hidden, hidden_only=hidden_only,
-        include_pending=include_pending, limit=limit, offset=offset,
+        include_pending=include_pending, waiting_for_cover=waiting_for_cover, limit=limit, offset=offset,
     )
 
 
-# NOTE: /transactions/{transaction_id} routes MUST stay below the literal
-# "link-candidates" route above (FastAPI registration order).
-@router.get("/transactions/{transaction_id}")
+# `:int` keeps other words, such as the removed "link-candidates", a plain 404.
+@router.get("/transactions/{transaction_id:int}")
 async def get_external_transaction(
     transaction_id: int,
     current_user: models.User = Depends(auth.get_user_from_external_api_key),
@@ -428,21 +406,21 @@ async def delete_external_duplicate_warning(
     return await _serialized_after_mutation(db, current_user.id, transaction_id)
 
 
-@router.patch("/transactions/{transaction_id}/funding")
-async def patch_external_transaction_funding(
+@router.patch("/transactions/{transaction_id}/waiting-for-cover")
+async def patch_external_waiting_for_cover(
     transaction_id: int,
     body: dict,
     current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
     db: Session = Depends(database.get_db),
 ):
+    """Keep a debit out of Spent until it is covered, or put it back."""
     payload = body or {}
-    set_transaction_funding(
-        db,
-        current_user.id,
-        transaction_id,
-        payload.get("manual_account_id"),
-        payload.get("funded_amount"),
-        payload.get("investec_account_id"),
+    waiting = payload.get("waiting_for_cover")
+    if not isinstance(waiting, bool):
+        raise HTTPException(status_code=400, detail="waiting_for_cover must be true or false")
+    note_key = "waiting_for_cover_note" if "waiting_for_cover_note" in payload else "note"
+    set_waiting_for_cover(
+        db, current_user.id, transaction_id, waiting, payload.get(note_key), note_given=note_key in payload
     )
     return await _serialized_after_mutation(db, current_user.id, transaction_id)
 
@@ -476,7 +454,17 @@ class ExternalLinkCreate(BaseModel):
     debit_transaction_id: Optional[int] = None
     credit_transaction_id: Optional[int] = None
     amount: Optional[float] = None
-    link_type: Optional[str] = None
+    link_type: Optional[str] = None  # accepted from old callers and ignored
+
+
+def _link_payload(link) -> dict:
+    return {
+        "link_id": link.id,
+        "debit_transaction_id": link.debit_transaction_id,
+        "credit_transaction_id": link.credit_transaction_id,
+        "amount": link.amount,
+        "link_type": link.link_type,
+    }
 
 
 @router.post("/transaction-links")
@@ -493,15 +481,27 @@ async def post_external_transaction_link(
         debit_transaction_id=body.debit_transaction_id,
         credit_transaction_id=body.credit_transaction_id,
         amount=body.amount,
-        link_type=body.link_type,
     )
-    return {
-        "link_id": link.id,
-        "debit_transaction_id": link.debit_transaction_id,
-        "credit_transaction_id": link.credit_transaction_id,
-        "amount": link.amount,
-        "link_type": link.link_type,
-    }
+    return _link_payload(link)
+
+
+@router.patch("/transaction-links/{link_id}")
+async def patch_external_transaction_link(
+    link_id: int,
+    body: ExternalLinkCreate,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    """Change a cover's amount, or move it to another purchase or credit."""
+    link = update_transaction_link(
+        db,
+        current_user.id,
+        link_id,
+        amount=body.amount,
+        debit_transaction_id=body.debit_transaction_id,
+        credit_transaction_id=body.credit_transaction_id,
+    )
+    return _link_payload(link)
 
 
 @router.delete("/transaction-links/{link_id}", status_code=204)

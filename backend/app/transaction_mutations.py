@@ -3,6 +3,11 @@ from fastapi import HTTPException
 
 from . import models
 from .transaction_categories import is_valid_category
+from .transaction_links import get_links_for_transaction, uncovered_amount
+from .transaction_query import daily_account_ids
+
+
+PENDING_PREFIX = "pending:"
 
 
 def _get_owned_transaction(db, user_id, transaction_id):
@@ -22,6 +27,10 @@ def _get_owned_transaction(db, user_id, transaction_id):
 def set_transaction_category(db, user_id: int, transaction_id: int, category):
     """Set a user-corrected category. Empty string/None means unclassified."""
     txn = _get_owned_transaction(db, user_id, transaction_id)
+    if category == "salary" and txn.transaction_type == "CREDIT" and get_links_for_transaction(db, user_id, txn.id):
+        raise HTTPException(
+            status_code=400, detail="This money in covers a purchase. Remove the cover before calling it salary"
+        )
     if category == "" or category is None:
         txn.category = None
     elif is_valid_category(category):
@@ -76,91 +85,54 @@ def hidden_duplicate_ids(db, transactions) -> set[int]:
     return {row[0] for row in rows}
 
 
-def _linked_total_for_debit(db, debit_id: int) -> float:
-    rows = (
-        db.query(models.TransactionLink)
-        .filter(models.TransactionLink.debit_transaction_id == debit_id)
-        .with_entities(models.TransactionLink.amount)
-        .all()
-    )
-    return sum(row[0] for row in rows)
-
-
-def _validate_manual_funding_account(db, user_id: int, manual_account_id: int):
-    account = (
-        db.query(models.ManualBankAccount)
-        .filter(
-            models.ManualBankAccount.id == manual_account_id,
-            models.ManualBankAccount.user_id == user_id,
-        )
-        .first()
-    )
-    if not account:
-        raise HTTPException(status_code=404, detail="Manual account not found")
-    if getattr(account, "is_archived", False):
-        raise HTTPException(status_code=400, detail="Archived manual accounts cannot fund transactions")
-    return account
-
-
-def _validate_investec_funding_account(db, user_id: int, investec_account_id: int):
-    account = (
-        db.query(models.InvestecAccount)
-        .filter(
-            models.InvestecAccount.id == investec_account_id,
-            models.InvestecAccount.user_id == user_id,
-        )
-        .first()
-    )
-    if not account:
-        raise HTTPException(status_code=404, detail="Investec account not found")
-    if getattr(account, "is_primary", False):
-        raise HTTPException(
-            status_code=400,
-            detail="The primary spending account cannot fund transactions",
-        )
-    return account
-
-
-def set_transaction_funding(
-    db,
-    user_id: int,
-    transaction_id: int,
-    manual_account_id=None,
-    funded_amount=None,
-    investec_account_id=None,
-):
+def set_waiting_for_cover(db, user_id: int, transaction_id: int, waiting: bool, note=None, note_given=False):
+    """Keep a debit out of Spent until the money that pays for it arrives."""
     txn = _get_owned_transaction(db, user_id, transaction_id)
-    if txn.transaction_type != "DEBIT":
-        raise HTTPException(status_code=400, detail="Only debit transactions can be GoalSave-funded")
-    if manual_account_id is not None and investec_account_id is not None:
-        raise HTTPException(
-            status_code=400,
-            detail="Pass either manual_account_id or investec_account_id, not both",
-        )
-    if manual_account_id is None and investec_account_id is None:
-        txn.funded_by_manual_account_id = None
-        txn.funded_by_investec_account_id = None
-        txn.funded_amount = None
-    else:
-        if manual_account_id is not None:
-            account = _validate_manual_funding_account(db, user_id, manual_account_id)
-            txn.funded_by_manual_account_id = account.id
-            txn.funded_by_investec_account_id = None
-        else:
-            account = _validate_investec_funding_account(db, user_id, investec_account_id)
-            txn.funded_by_investec_account_id = account.id
-            txn.funded_by_manual_account_id = None
-        linked_total = _linked_total_for_debit(db, txn.id)
-        max_fundable = max(0.0, abs(txn.amount or 0.0) - linked_total)
-        amount = max_fundable if funded_amount is None else abs(float(funded_amount))
-        if amount <= 0:
-            raise HTTPException(status_code=400, detail="funded_amount must be greater than zero")
-        if amount > max_fundable + 0.009:
-            raise HTTPException(
-                status_code=400,
-                detail="funded_amount cannot exceed the debit amount remaining after linked offsets",
+    if waiting:
+        if txn.transaction_type != "DEBIT":
+            raise HTTPException(status_code=400, detail="Only money out can wait for cover")
+        if txn.account_id not in daily_account_ids(db, user_id):
+            raise HTTPException(status_code=400, detail="Only debits in your daily account can wait for cover")
+        if uncovered_amount(txn, get_links_for_transaction(db, user_id, txn.id)) <= 0:
+            raise HTTPException(status_code=400, detail="This transaction is already fully covered")
+    txn.waiting_for_cover = waiting
+    if note_given:
+        txn.waiting_for_cover_note = clean_waiting_note(note)
+    if txn.status == "PENDING" and (txn.investec_uuid or "").startswith(PENDING_PREFIX):
+        # The annotation is what carries over to the posted row.
+        annotation = (
+            db.query(models.PendingTransactionAnnotation)
+            .filter(
+                models.PendingTransactionAnnotation.user_id == user_id,
+                models.PendingTransactionAnnotation.pending_key == txn.investec_uuid[len(PENDING_PREFIX) :],
             )
-        txn.funded_amount = amount
+            .first()
+        )
+        if annotation is not None:
+            annotation.waiting_for_cover = txn.waiting_for_cover
+            annotation.waiting_for_cover_note = txn.waiting_for_cover_note
     db.commit()
     db.refresh(txn)
     return txn
+
+
+def clean_waiting_note(note) -> str | None:
+    text = str(note).strip() if note is not None else ""
+    if len(text) > 255:
+        raise HTTPException(status_code=400, detail="The note can't be longer than 255 characters")
+    return text or None
+
+
+FUNDING_FIELDS = ("funded_by_manual_account_id", "funded_by_investec_account_id", "funded_amount")
+
+
+def reject_funding_fields(payload: dict) -> None:
+    """Savings tags are gone. An explicit null is harmless, so old callers can still send it."""
+    if any(payload.get(field) is not None for field in FUNDING_FIELDS):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Savings funding tags were replaced. Mark the purchase waiting_for_cover, "
+                "then create a transaction link from the payout once it arrives"
+            ),
+        )

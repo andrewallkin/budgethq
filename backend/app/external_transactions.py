@@ -4,8 +4,8 @@ from sqlalchemy.orm import Session
 
 from . import models
 from .transaction_links import (
-    effective_debit_amount,
     get_links_for_transaction,
+    uncovered_amount,
 )
 from .transaction_mutations import hidden_duplicate_ids, open_duplicate_warning
 from .transaction_query import (
@@ -18,6 +18,7 @@ from .transaction_query import (
 def _link_summary(link: models.TransactionLink, role: str) -> dict:
     other = link.credit_transaction if role == "credit" else link.debit_transaction
     return {
+        "link_id": link.id,
         "transaction_id": link.credit_transaction_id if role == "credit" else link.debit_transaction_id,
         "description": (other.description if other else "") or "",
         "amount": link.amount,
@@ -29,8 +30,6 @@ def transaction_payload(
     txn: models.BankTransaction,
     links=None,
     splits=None,
-    funded_by_manual_account_name=None,
-    funded_by_investec_account_name=None,
     hidden_duplicates=None,
 ) -> dict:
     links = links if links is not None else []
@@ -42,11 +41,7 @@ def transaction_payload(
     linked_debits = [
         _link_summary(link, "debit") for link in links if link.credit_transaction_id == txn.id
     ]
-    effective = (
-        effective_debit_amount(txn, [link for link in links if link.debit_transaction_id == txn.id])
-        if txn.transaction_type == "DEBIT"
-        else abs(txn.amount)
-    )
+    uncovered = uncovered_amount(txn, links)
     return {
         "id": txn.id,
         "investec_uuid": txn.investec_uuid,
@@ -54,7 +49,9 @@ def transaction_payload(
         "account_name": account_name,
         "transaction_type": txn.transaction_type,
         "amount": txn.amount,
-        "effective_amount": round(effective, 2),
+        # The same figure: what is left after covers, on money in and money out.
+        "effective_amount": uncovered,
+        "uncovered_amount": uncovered,
         "transaction_category": txn.transaction_category,
         "status": txn.status,
         "category": txn.category,
@@ -65,11 +62,8 @@ def transaction_payload(
         "category_source": getattr(txn, "category_source", None),
         "applied_rule_id": getattr(txn, "applied_rule_id", None),
         "budget_period_override": getattr(txn, "budget_period_override", None),
-        "funded_by_manual_account_id": getattr(txn, "funded_by_manual_account_id", None),
-        "funded_by_manual_account_name": funded_by_manual_account_name,
-        "funded_by_investec_account_id": getattr(txn, "funded_by_investec_account_id", None),
-        "funded_by_investec_account_name": funded_by_investec_account_name,
-        "funded_amount": getattr(txn, "funded_amount", None),
+        "waiting_for_cover": bool(getattr(txn, "waiting_for_cover", False)),
+        "waiting_for_cover_note": getattr(txn, "waiting_for_cover_note", None),
         "splits": splits or [],
         "is_split": bool(splits),
         "description": txn.description,
@@ -96,6 +90,7 @@ def list_transactions(
     include_hidden=False,
     hidden_only=False,
     include_pending=False,
+    waiting_for_cover=None,
     limit=100,
     offset=0,
 ) -> dict:
@@ -111,6 +106,7 @@ def list_transactions(
         hidden_only=hidden_only,
         include_pending=include_pending,
         status=status,
+        waiting_for_cover=waiting_for_cover,
     )
     query = build_transactions_query(db, user_id, **query_kwargs)
     total = query.count()
@@ -118,24 +114,12 @@ def list_transactions(
     from .transaction_splits import load_splits_by_transaction, serialize_split
 
     splits_by_txn = load_splits_by_transaction(db, user_id)
-    account_names = {
-        account.id: account.name
-        for account in db.query(models.ManualBankAccount).filter(models.ManualBankAccount.user_id == user_id).all()
-    }
-    from .transaction_query import account_display_name
-
-    investec_names = {
-        account.id: account_display_name(account)
-        for account in db.query(models.InvestecAccount).filter(models.InvestecAccount.user_id == user_id).all()
-    }
     hidden_duplicates = hidden_duplicate_ids(db, transactions)
     rows = []
     for txn in transactions:
         links = get_links_for_transaction(db, user_id, txn.id)
         splits = [serialize_split(row) for row in splits_by_txn.get(txn.id, [])]
-        funded_name = account_names.get(getattr(txn, "funded_by_manual_account_id", None))
-        investec_funded_name = investec_names.get(getattr(txn, "funded_by_investec_account_id", None))
-        rows.append(transaction_payload(txn, links, splits, funded_name, investec_funded_name, hidden_duplicates))
+        rows.append(transaction_payload(txn, links, splits, hidden_duplicates))
     hidden_count = count_hidden_transactions(
         db,
         user_id,
@@ -147,6 +131,7 @@ def list_transactions(
         transaction_type=transaction_type,
         include_transfers=include_transfers,
         status=status,
+        waiting_for_cover=waiting_for_cover,
     )
     return {
         "transactions": rows,
@@ -201,28 +186,7 @@ def payload_for_transaction(db: Session, user_id: int, txn: models.BankTransacti
 
     links = links if links is not None else get_links_for_transaction(db, user_id, txn.id)
     splits = [serialize_split(row) for row in list_splits(db, user_id, txn.id)]
-    funded_name = None
-    funded_id = getattr(txn, "funded_by_manual_account_id", None)
-    if funded_id:
-        account = (
-            db.query(models.ManualBankAccount)
-            .filter(models.ManualBankAccount.id == funded_id, models.ManualBankAccount.user_id == user_id)
-            .first()
-        )
-        funded_name = account.name if account else None
-    investec_funded_name = None
-    investec_funded_id = getattr(txn, "funded_by_investec_account_id", None)
-    if investec_funded_id:
-        investec_account = (
-            db.query(models.InvestecAccount)
-            .filter(models.InvestecAccount.id == investec_funded_id, models.InvestecAccount.user_id == user_id)
-            .first()
-        )
-        if investec_account:
-            investec_funded_name = account_display_name(investec_account)
-    return transaction_payload(
-        txn, links, splits, funded_name, investec_funded_name, hidden_duplicate_ids(db, [txn])
-    )
+    return transaction_payload(txn, links, splits, hidden_duplicate_ids(db, [txn]))
 
 
 def get_transaction(db: Session, user_id: int, transaction_id: int) -> dict:

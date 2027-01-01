@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from app.investec_sync import _backfill_identity, _ingest_posted_transactions
 from app.investec_transaction_identity import legacy_transaction_uuid
-from app.pending_transactions import _apply_pending_funding, _expire_missing_or_stale
+from app.pending_transactions import _expire_missing_or_stale, update_pending_annotation
 from app.routers.external_investec import ExternalSyncRequest, _resolve_sync_range
 from app.utils import get_sast_now
 
@@ -141,32 +141,11 @@ def test_backfill_identity_refreshes_running_balance_and_backfills():
     assert row.running_balance == pytest.approx(-541.03)
 
 
-def test_pending_funding_with_both_ids_returns_400():
-    annotation = SimpleNamespace(
-        funded_by_manual_account_id=None,
-        funded_by_investec_account_id=None,
-        funded_amount=None,
-    )
-    db = MagicMock()
+def test_pending_funding_fields_point_to_waiting_for_cover():
     with pytest.raises(HTTPException) as exc:
-        _apply_pending_funding(
-            db, 1, annotation,
-            {"funded_by_manual_account_id": 3, "funded_by_investec_account_id": 4},
-        )
+        update_pending_annotation(MagicMock(), 1, "abc", {"funded_by_manual_account_id": 3})
     assert exc.value.status_code == 400
-
-
-def test_pending_funding_switch_source_still_allowed():
-    annotation = SimpleNamespace(
-        funded_by_manual_account_id=None,
-        funded_by_investec_account_id=4,
-        funded_amount=None,
-    )
-    db = MagicMock()
-    db.query.return_value.filter.return_value.first.return_value = SimpleNamespace(is_archived=False)
-    _apply_pending_funding(db, 1, annotation, {"funded_by_manual_account_id": 3})
-    assert annotation.funded_by_manual_account_id == 3
-    assert annotation.funded_by_investec_account_id is None
+    assert "waiting_for_cover" in exc.value.detail
 
 
 def test_expire_missing_hold_clears_restored_at():
