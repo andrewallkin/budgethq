@@ -4,6 +4,7 @@ import re
 from fastapi import HTTPException
 
 from . import models
+from .account_types import LOAN, account_type
 from .budget_period import period_key_for, resolve_period_dates
 from .frozen_periods import FIRST_LIVE_PERIOD
 from .transaction_categories import is_valid_category
@@ -35,6 +36,11 @@ def set_transaction_category(db, user_id: int, transaction_id: int, category):
         raise HTTPException(
             status_code=400, detail="This money in covers a purchase. Remove the cover before calling it salary"
         )
+    if category != "loan_repayment" and paid_into_loan(db, txn):
+        raise HTTPException(
+            status_code=400,
+            detail="This payment went into your loan account, so it is a loan repayment. Change its receiving account first",
+        )
     if category == "" or category is None:
         txn.category = None
     elif is_valid_category(category):
@@ -53,6 +59,13 @@ def set_transaction_category(db, user_id: int, transaction_id: int, category):
     db.commit()
     db.refresh(txn)
     return txn
+
+
+def paid_into_loan(db, txn) -> bool:
+    if txn.transaction_type != "DEBIT" or not txn.receiving_account_id:
+        return False
+    account = db.get(models.InvestecAccount, txn.receiving_account_id)
+    return account is not None and account_type(account) == LOAN
 
 
 def set_transaction_hidden(db, user_id: int, transaction_id: int, hidden: bool):

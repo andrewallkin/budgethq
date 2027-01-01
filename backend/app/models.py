@@ -590,6 +590,7 @@ class InvestecAccount(Base):
 
     # Metadata
     is_primary = Column(Boolean, default=False)  # Primary spending account
+    account_type = Column(String(20), nullable=True)  # transactional, savings or loan; see account_types.py
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=get_sast_now)
     last_synced = Column(DateTime, nullable=True)
@@ -687,6 +688,10 @@ class BankTransaction(Base):
     # Left out of Spent until a payout covers it, or the user clears the flag.
     waiting_for_cover = Column(Boolean, nullable=False, server_default="false", default=False)
     waiting_for_cover_note = Column(String(255), nullable=True)
+    # Which of the user's own accounts this debit went to, and whether pairing ("auto")
+    # or the user ("user") said so. "user" with no account means none of them.
+    receiving_account_id = Column(Integer, ForeignKey("investec_accounts.id", ondelete="SET NULL"), nullable=True)
+    receiving_account_source = Column(String(10), nullable=True)
     # Set when sync stores a row that may be a second copy of another one.
     possible_duplicate_of_id = Column(
         Integer, ForeignKey("bank_transactions.id", ondelete="SET NULL"), nullable=True
@@ -763,6 +768,7 @@ class ManualBankAccount(Base):
     name = Column(String)
     balance = Column(Float, default=0)
     is_emergency_savings = Column(Boolean, default=False)
+    account_type = Column(String(20), nullable=True)  # transactional, savings or loan
     is_archived = Column(Boolean, nullable=False, server_default="false", default=False)
     archived_at = Column(DateTime, nullable=True)
 

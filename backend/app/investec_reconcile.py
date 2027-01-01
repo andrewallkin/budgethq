@@ -19,6 +19,7 @@ from .investec_matching import (
 )
 from .investec_service import InvestecService
 from .investec_transaction_identity import native_uuid
+from .own_account_moves import unclear_moves
 from .utils import decrypt_api_key, get_sast_now
 
 MAX_RANGE_DAYS = 366
@@ -200,4 +201,5 @@ def reconcile_account(db: Session, user, account_id: int, from_date: str, to_dat
         **result,
         "hidden_duplicate_pairs": hidden_pairs(feed, rows, hidden_rows, start, end),
         "latest_balance_match": latest,
+        "ambiguous_payments": unclear_moves(db, user, account.id, start, end),
     }

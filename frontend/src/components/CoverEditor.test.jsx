@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import axios from 'axios'
 import TransactionDetailsModal from './TransactionDetailsModal'
 
+vi.mock('./ReceivingAccount', () => ({ default: () => null })) // has its own test
 vi.mock('./BlurredValue', () => ({ default: ({ children }) => <span>{children}</span> }))
 
 const debit = {

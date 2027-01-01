@@ -80,6 +80,7 @@ function AccountResult({ name, result, error }) {
     const balances = result.running_balance_mismatches || []
     const ambiguous = result.ambiguous_matches || []
     const pairs = result.hidden_duplicate_pairs || []
+    const payments = result.ambiguous_payments || []
     const latest = result.latest_balance_match
 
     return (
@@ -136,6 +137,21 @@ function AccountResult({ name, result, error }) {
                                     ))}
                                 </span>
                             }
+                        />
+                    ))}
+                </Findings>
+            ) : null}
+            {payments.length > 0 ? (
+                <Findings
+                    title={`Unclear receiving account (${payments.length})`}
+                    help="More than one pairing fits. Open the payment and choose its receiving account."
+                >
+                    {payments.map((item) => (
+                        <Movement
+                            key={item.transaction_id}
+                            item={item}
+                            note={`Could be ${[...new Set(item.candidates.map((credit) => credit.account_name))].join(' or ')}`}
+                            action={<OpenTransaction id={item.transaction_id} />}
                         />
                     ))}
                 </Findings>

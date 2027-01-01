@@ -4,6 +4,7 @@ import { Trash2, Eye, EyeOff } from 'lucide-react'
 import BlurredValue from './BlurredValue'
 import { formatCurrency, formatDateSafe } from '../utils/numberFormatting'
 import CoverEditor from './CoverEditor'
+import ReceivingAccount from './ReceivingAccount'
 import WaitingForCover from './WaitingForCover'
 import { CATEGORIES, CATEGORY_LABELS, EXPENSE_CATEGORIES } from '../utils/transactionCategories'
 import {
@@ -218,6 +219,10 @@ export default function TransactionDetailsModal({
                         />
                     ) : null}
 
+                    {isDebit && transaction.status !== 'PENDING' ? (
+                        <ReceivingAccount key={`receiving-${transaction.id}`} transaction={transaction} onChanged={onTransactionUpdated} />
+                    ) : null}
+
                     {hideError && (
                         <p role="alert" className="text-sm text-[var(--paper-brick)]">{hideError}</p>
                     )}
@@ -386,6 +391,7 @@ export default function TransactionDetailsModal({
                                 ai: 'AI',
                                 user: 'Manual',
                                 pending: 'Pending',
+                                account: 'Own account',
                             }[transaction.category_source] || '—'}
                         </DetailRow>
                         <DetailRow label="Date">

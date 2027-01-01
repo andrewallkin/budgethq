@@ -62,7 +62,7 @@ def apply_rules_to_history(
 
     changes, skipped = [], []
     for txn in txns:
-        if txn.user_corrected or getattr(txn, "category_source", None) in ("rule", "user", "pending"):
+        if txn.user_corrected or getattr(txn, "category_source", None) in ("rule", "user", "pending", "account"):
             skipped.append({"id": txn.id, "description": txn.description})
             continue
         rule = get_matching_rule(

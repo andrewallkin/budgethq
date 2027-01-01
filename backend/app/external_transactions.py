@@ -64,6 +64,8 @@ def transaction_payload(
         "budget_period_override": getattr(txn, "budget_period_override", None),
         "waiting_for_cover": bool(getattr(txn, "waiting_for_cover", False)),
         "waiting_for_cover_note": getattr(txn, "waiting_for_cover_note", None),
+        "receiving_account_id": getattr(txn, "receiving_account_id", None),
+        "receiving_account_source": getattr(txn, "receiving_account_source", None),
         "splits": splits or [],
         "is_split": bool(splits),
         "description": txn.description,

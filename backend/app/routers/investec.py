@@ -9,6 +9,7 @@ Handles all Investec integration endpoints:
 """
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from typing import Dict, List, Optional
 from pydantic import BaseModel, Field
@@ -19,6 +20,8 @@ from ..database import get_db
 from ..utils import encrypt_api_key, decrypt_api_key, get_sast_now
 from ..investec_reconcile import reconcile_account
 from ..investec_service import InvestecService
+from ..account_types import TRANSACTIONAL, account_type, set_investec_account_type
+from ..own_account_moves import classify_moves, set_receiving_account
 from ..transaction_categorizer import TransactionCategorizer
 from ..investec_sync import _sync_user_accounts, _sync_account_transactions
 from ..logging_utils import redact_description
@@ -99,6 +102,7 @@ class AccountResponse(BaseModel):
     is_primary: bool
     is_active: bool
     is_emergency_fund_account: bool
+    account_type: str
     last_synced: Optional[datetime]
     balance_updated_at: Optional[datetime]
 
@@ -110,6 +114,7 @@ class AccountUpdate(BaseModel):
     is_primary: Optional[bool] = None
     is_active: Optional[bool] = None
     reference_name: Optional[str] = None
+    account_type: Optional[str] = None
 
 
 class LinkedTransactionSummaryResponse(BaseModel):
@@ -146,6 +151,8 @@ class TransactionResponse(BaseModel):
     waiting_for_cover: bool = False
     waiting_for_cover_note: Optional[str] = None
     budget_period_override: Optional[str] = None
+    receiving_account_id: Optional[int] = None
+    receiving_account_source: Optional[str] = None
     category_source: Optional[str] = None
     note: Optional[str] = None
     splits: List[TransactionSplitResponse] = []
@@ -504,6 +511,7 @@ async def list_accounts(
             "is_primary": account.is_primary,
             "is_active": account.is_active,
             "is_emergency_fund_account": account.id == current_user.emergency_fund_account_id,
+            "account_type": account_type(account),
             "last_synced": account.last_synced,
             "balance_updated_at": account.balance_updated_at,
         }
@@ -553,7 +561,7 @@ async def update_account(
     current_user: models.User = Depends(auth.get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Update account settings (is_primary, is_active, reference_name)."""
+    """Update account settings (is_primary, is_active, reference_name, account_type)."""
     account = db.query(models.InvestecAccount).filter(
         models.InvestecAccount.id == account_id,
         models.InvestecAccount.user_id == current_user.id
@@ -571,6 +579,10 @@ async def update_account(
 
     if update.is_primary is not None:
         account.is_primary = update.is_primary
+        if update.is_primary:
+            set_investec_account_type(db, current_user, account, TRANSACTIONAL)
+    if update.account_type is not None:
+        set_investec_account_type(db, current_user, account, update.account_type)
     if update.is_active is not None:
         account.is_active = update.is_active
     if update.reference_name is not None:
@@ -592,6 +604,7 @@ async def update_account(
         "is_primary": account.is_primary,
         "is_active": account.is_active,
         "is_emergency_fund_account": account.id == current_user.emergency_fund_account_id,
+        "account_type": account_type(account),
         "last_synced": account.last_synced,
         "balance_updated_at": account.balance_updated_at,
     }
@@ -683,6 +696,8 @@ def serialize_transaction(
         waiting_for_cover_note=getattr(transaction, "waiting_for_cover_note", None),
         budget_period_override=getattr(transaction, "budget_period_override", None),
         category_source=getattr(transaction, "category_source", None),
+        receiving_account_id=getattr(transaction, "receiving_account_id", None),
+        receiving_account_source=getattr(transaction, "receiving_account_source", None),
         note=getattr(transaction, "note", None),
         splits=splits or [],
         is_split=bool(splits),
@@ -970,7 +985,7 @@ async def categorize_all_transactions_with_ai(
 
             categorization = categorizer.categorize_transaction(transaction_dict, current_user.id)
 
-            if getattr(txn, "category_source", None) in ("rule", "user", "pending") or txn.user_corrected:
+            if getattr(txn, "category_source", None) in ("rule", "user", "pending", "account") or txn.user_corrected:
                 continue
             txn.category = categorization['category']
             txn.ai_category_confidence = categorization['confidence']
@@ -1221,6 +1236,23 @@ async def update_transaction(
     return serialized[0]
 
 
+class ReceivingAccountUpdate(BaseModel):
+    account_id: Optional[int] = Field(None, description="Your Investec account the money went to. Null means none of them")
+    automatic: bool = Field(False, description="Let BudgetHQ pair it again")
+
+
+@router.patch("/transactions/{transaction_id}/receiving-account", response_model=TransactionResponse)
+async def update_receiving_account(
+    transaction_id: int,
+    update: ReceivingAccountUpdate,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Set which of your accounts a debit went to. Loan accounts make it a loan repayment."""
+    txn = set_receiving_account(db, current_user, transaction_id, update.account_id, update.automatic)
+    return serialize_transactions(db, current_user.id, [txn])[0]
+
+
 @router.delete("/transactions/{transaction_id}/duplicate-warning", response_model=TransactionResponse)
 async def dismiss_duplicate_warning(
     transaction_id: int,
@@ -1367,10 +1399,10 @@ async def categorize_transaction_with_ai(
     if not transaction:
         raise HTTPException(status_code=404, detail="Transaction not found")
 
-    if transaction.user_corrected or getattr(transaction, "category_source", None) in ("rule", "user", "pending"):
+    if transaction.user_corrected or getattr(transaction, "category_source", None) in ("rule", "user", "pending", "account"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This category was set by a rule, the user, or a pending pre-assignment and cannot be overwritten by AI",
+            detail="This category was set by a rule, the user, a pending pre-assignment or an own-account move and cannot be overwritten by AI",
         )
 
     if not current_user.openrouter_api_key:
@@ -1629,7 +1661,10 @@ async def preview_apply_rules_to_all(
     # All categorized transactions (including user_corrected) for conflict detection
     categorized_txns = db.query(models.BankTransaction).filter(
         models.BankTransaction.user_id == current_user.id,
-        models.BankTransaction.category.isnot(None)
+        models.BankTransaction.category.isnot(None),
+        # Own-account moves take priority over rules.
+        models.BankTransaction.receiving_account_id.is_(None),
+        or_(models.BankTransaction.category_source.is_(None), models.BankTransaction.category_source != "account"),
     ).all()
 
     uncategorized_count = 0
@@ -1707,6 +1742,7 @@ async def apply_single_rule_to_existing_transactions(
                 rule.usage_count += 1
                 categorized_count += 1
 
+    classify_moves(db, current_user)
     db.commit()
 
     return {
@@ -1805,6 +1841,7 @@ async def apply_rules_to_existing_transactions(
             txn.user_corrected = True
             overrides_applied += 1
 
+    classify_moves(db, current_user)
     db.commit()
 
     return {

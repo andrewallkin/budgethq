@@ -58,3 +58,20 @@ test('shows the error for an account that could not be checked', async () => {
     await userEvent.click(screen.getByRole('button', { name: 'Check' }))
     expect((await screen.findByRole('alert')).textContent).toBe('Investec is unavailable')
 })
+
+test('lists payments whose receiving account is unclear', async () => {
+    vi.spyOn(axios, 'get').mockResolvedValue({
+        data: {
+            ...inSync,
+            ambiguous_payments: [
+                { ...movement, transaction_id: 77, candidates: [{ account_name: 'Vehicle Finance' }, { account_name: 'Normal Savings' }] },
+            ],
+        },
+    })
+    show()
+    await userEvent.selectOptions(screen.getByLabelText('Account'), '1')
+    await userEvent.click(screen.getByRole('button', { name: 'Check' }))
+    expect(await screen.findByText('Unclear receiving account (1)')).toBeTruthy()
+    expect(screen.getByText(/Could be Vehicle Finance or Normal Savings/)).toBeTruthy()
+    expect(screen.getByRole('link', { name: /Open transaction 77/ })).toBeTruthy()
+})

@@ -23,6 +23,7 @@ from ..external_transactions import (
     resolve_include_transfers,
     transaction_payload,
 )
+from ..own_account_moves import set_receiving_account
 from ..payslip_budget import monthly_budget_income_for_user
 from ..rule_application import apply_rules_to_history
 from ..transaction_categories import (
@@ -350,6 +351,24 @@ async def patch_external_waiting_for_cover(
     set_waiting_for_cover(
         db, current_user.id, transaction_id, waiting, payload.get(note_key), note_given=note_key in payload
     )
+    return await _serialized_after_mutation(db, current_user.id, transaction_id)
+
+
+@router.patch("/transactions/{transaction_id}/receiving-account")
+async def patch_external_receiving_account(
+    transaction_id: int,
+    body: dict,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    """Set which of the user's accounts a debit went to, for a payment pairing couldn't decide."""
+    payload = body or {}
+    account_id, automatic = payload.get("account_id"), payload.get("automatic", False)
+    if not isinstance(automatic, bool) or ("account_id" not in payload and not automatic):
+        raise HTTPException(status_code=400, detail="Send account_id (null for none of your accounts) or automatic: true")
+    if account_id is not None and (isinstance(account_id, bool) or not isinstance(account_id, int)):
+        raise HTTPException(status_code=400, detail="account_id must be a number or null")
+    set_receiving_account(db, current_user, transaction_id, account_id, automatic)
     return await _serialized_after_mutation(db, current_user.id, transaction_id)
 
 

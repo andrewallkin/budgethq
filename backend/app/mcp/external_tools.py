@@ -288,6 +288,33 @@ def patch_waiting_for_cover(transaction_id: int, waiting_for_cover: bool, note: 
     )
 
 
+def patch_receiving_account(transaction_id: int, account_id: int | None = None, automatic: bool = False) -> dict:
+    """Same payload as PATCH /api/external/transactions/{transaction_id}/receiving-account.
+
+    Leave account_id out to say the money went to none of the user's accounts.
+    """
+    return invoke_external(
+        external_budget.patch_external_receiving_account,
+        transaction_id=transaction_id,
+        body={"account_id": account_id, "automatic": automatic},
+    )
+
+
+def list_account_settings() -> dict:
+    """Same payload as GET /api/external/investec/account-settings."""
+    return invoke_external(external_investec.list_account_settings)
+
+
+def patch_account_settings(account_id: int, account_type: str) -> dict:
+    """Same payload as PATCH /api/external/investec/account-settings/{account_id}.
+
+    account_type is transactional, savings or loan. It changes current and future budget figures.
+    """
+    return invoke_external(
+        external_investec.update_account_settings, account_id=account_id, body={"account_type": account_type}
+    )
+
+
 def delete_transaction_link(link_id: int) -> dict:
     """Same payload as DELETE /api/external/transaction-links/{link_id}."""
     return invoke_external(external_budget.delete_external_transaction_link, link_id=link_id)
@@ -303,7 +330,9 @@ def get_manual_account(account_id: int) -> dict:
     return invoke_external(external_manual_accounts.get_external_manual_account, account_id=account_id)
 
 
-def post_manual_account(name: str, balance: float = 0, is_emergency_savings: bool = False) -> dict:
+def post_manual_account(
+    name: str, balance: float = 0, is_emergency_savings: bool = False, account_type: str | None = None
+) -> dict:
     """Same payload as POST /api/external/manual-accounts."""
     from app.routers.external_manual_accounts import ExternalManualAccountCreate
 
@@ -311,15 +340,16 @@ def post_manual_account(name: str, balance: float = 0, is_emergency_savings: boo
         name=name,
         balance=balance,
         is_emergency_savings=is_emergency_savings,
+        account_type=account_type,
     )
     return invoke_external(external_manual_accounts.create_external_manual_account, data=data)
 
 
-def patch_manual_account(account_id: int, balance: float) -> dict:
+def patch_manual_account(account_id: int, balance: float | None = None, account_type: str | None = None) -> dict:
     """Same payload as PATCH /api/external/manual-accounts/{account_id}."""
     from app.routers.external_manual_accounts import ExternalManualAccountUpdate
 
-    data = ExternalManualAccountUpdate(balance=balance)
+    data = ExternalManualAccountUpdate(balance=balance, account_type=account_type)
     return invoke_external(external_manual_accounts.update_external_manual_account, account_id=account_id, data=data)
 
 
@@ -918,6 +948,9 @@ TOOL_ROUTE_HANDLERS: dict[str, Callable[..., Any]] = {
     "post_transaction_link": external_budget.post_external_transaction_link,
     "patch_transaction_link": external_budget.patch_external_transaction_link,
     "patch_waiting_for_cover": external_budget.patch_external_waiting_for_cover,
+    "patch_receiving_account": external_budget.patch_external_receiving_account,
+    "list_account_settings": external_investec.list_account_settings,
+    "patch_account_settings": external_investec.update_account_settings,
     "delete_transaction_link": external_budget.delete_external_transaction_link,
     "list_manual_accounts": external_manual_accounts.list_external_manual_accounts,
     "get_manual_account": external_manual_accounts.get_external_manual_account,
@@ -966,6 +999,7 @@ def register_external_tools(mcp: FastMCP) -> None:
         budget_comparison,
         list_transactions,
         get_transaction,
+        list_account_settings,
         list_manual_accounts,
         get_manual_account,
         list_investec_accounts,
@@ -987,6 +1021,8 @@ def register_external_tools(mcp: FastMCP) -> None:
     mcp.tool(annotations=PATCH)(patch_transaction_category)
     mcp.tool(annotations=PATCH)(patch_transaction_link)
     mcp.tool(annotations=PATCH)(patch_waiting_for_cover)
+    mcp.tool(annotations=PATCH)(patch_receiving_account)
+    mcp.tool(annotations=PATCH)(patch_account_settings)
     mcp.tool(annotations=PATCH)(patch_transaction_hidden)
     mcp.tool(annotations=PATCH)(patch_manual_account)
     mcp.tool(annotations=PATCH)(patch_sheets_portfolio)
