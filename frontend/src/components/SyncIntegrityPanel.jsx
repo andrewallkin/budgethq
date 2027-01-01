@@ -237,6 +237,8 @@ export default function SyncIntegrityPanel({ accounts }) {
     }
 
     const problems = results.filter((item) => item.error || !item.result.in_sync).length
+    // Every answer lists all accounts without a type, so show the latest list once.
+    const withoutType = results.findLast((item) => item.result)?.result.accounts_without_type || []
 
     return (
         <PaperCard className="p-5 sm:p-6">
@@ -274,7 +276,21 @@ export default function SyncIntegrityPanel({ accounts }) {
                         ? 'All checked accounts are in sync.'
                         : `${problems} of ${results.length} accounts need attention.`
                     : ''}
+                {!checking && withoutType.length > 0 ? ` Accounts without a type: ${withoutType.length}.` : ''}
             </p>
+            {withoutType.length > 0 ? (
+                <Findings
+                    title={`No account type (${withoutType.length})`}
+                    help="Set each account's type on this page, then check again. Until then, these don't count as loans."
+                >
+                    {withoutType.map((account) => (
+                        <li key={`${account.source}-${account.account_id}`} className="break-words py-2 text-sm text-[var(--paper-ink)]">
+                            {account.account_name}
+                            <span className="text-xs text-[var(--paper-muted)]"> · {account.source === 'manual' ? 'Manual' : 'Investec'}</span>
+                        </li>
+                    ))}
+                </Findings>
+            ) : null}
             {results.length > 0 ? (
                 <div className={`mt-4 border-t border-[var(--paper-line)] ${paperDivider}`}>
                     {results.map((item) => <AccountResult key={item.id} {...item} />)}

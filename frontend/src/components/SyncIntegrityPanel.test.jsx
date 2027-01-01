@@ -75,3 +75,18 @@ test('lists payments whose receiving account is unclear', async () => {
     expect(screen.getByText(/Could be Vehicle Finance or Normal Savings/)).toBeTruthy()
     expect(screen.getByRole('link', { name: /Open transaction 77/ })).toBeTruthy()
 })
+
+test('lists accounts without a type once, even when every account is in sync', async () => {
+    const accounts_without_type = [
+        { source: 'investec', account_id: 4, account_name: 'Vehicle Finance' },
+        { source: 'manual', account_id: 4, account_name: 'Irregular Costs' },
+    ]
+    vi.spyOn(axios, 'get').mockResolvedValue({ data: { ...inSync, accounts_without_type } })
+    show()
+    await userEvent.click(screen.getByRole('button', { name: 'Check' }))
+    expect(await screen.findAllByText('In sync')).toHaveLength(2)
+    expect(screen.getAllByText('No account type (2)')).toHaveLength(1)
+    expect(screen.getByText('Vehicle Finance')).toBeTruthy()
+    expect(screen.getByText('Irregular Costs')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toBe('All checked accounts are in sync. Accounts without a type: 2.')
+})
