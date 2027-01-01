@@ -21,6 +21,11 @@ def get_sast_now():
     return sast_now.replace(tzinfo=None)
 
 
+def sast_today():
+    """Today in South Africa. The servers run on UTC, which is still on yesterday until 02:00."""
+    return get_sast_now().date()
+
+
 def get_sa_financial_year_start(target_date: date | None = None) -> int:
     """
     Return the South African financial year start year for a given date.

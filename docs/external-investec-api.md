@@ -111,14 +111,15 @@ Works with the read-only key and writes nothing. `account_id` is the BudgetHQ ac
 
 | Field | Meaning |
 |-------|---------|
-| `in_sync` | Nothing is missing and nothing is extra |
+| `in_sync` | Nothing is missing or extra, every running balance matches, and the latest balance matches when it could be compared |
 | `feed_count`, `db_count` | Posted transactions at Investec, and visible ones in BudgetHQ |
 | `missing_from_budgethq` | In the feed but not stored, or only stored as hidden |
 | `extra_in_budgethq` | Visible in BudgetHQ but not in the feed, usually a duplicate |
-| `running_balance_mismatches` | Matched rows whose stored running balance differs. Doesn't affect `in_sync` |
+| `running_balance_mismatches` | Matched rows whose stored running balance differs. Makes `in_sync` false |
 | `hidden_duplicate_pairs` | A visible row, its hidden duplicate, and `final_id_held_by`: `visible`, `hidden` or `null` |
 | `ambiguous_matches` | Feed rows with several possible stored rows |
 | `ambiguous_payments` | Payments that could have gone to more than one of the user's accounts, with the possible `candidates`. Nothing is chosen; see [receiving account](external-budget-transactions-api.md#patch-transactionsidreceiving-account). Doesn't affect `in_sync` |
+| `accounts_without_type` | Every account the user hasn't given a type: `[{source, account_id, account_name}]`, where `source` is `investec` or `manual`. Doesn't affect `in_sync` |
 | `latest_balance_match` | Newest stored running balance against the live balance. `null` unless the range ends today |
 
 ### Account types
@@ -127,6 +128,8 @@ Works with the read-only key and writes nothing. `account_id` is the BudgetHQ ac
 |--------|------|-----|---------|
 | `GET` | `/account-settings` | read-only | BudgetHQ account ids, names, `is_primary` and `account_type`. Doesn't call Investec |
 | `PATCH` | `/account-settings/{account_id}` | full-access | Body `{"account_type": "loan"}`: `transactional`, `savings` or `loan` |
+
+`account_type` is `null` until the user sets it, here or on the Accounts page. Ask the user; never work it out from an account's name. Until it is set, the account isn't treated as a loan, so payments into it may not count as Loan Repayment.
 
 Money paid into a `loan` account counts as spending. Changing a type updates the current and future periods, never saved ones. The primary account is always `transactional`.
 

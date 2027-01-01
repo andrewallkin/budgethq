@@ -220,7 +220,7 @@ def test_reconcile_shows_which_row_of_a_hidden_pair_holds_the_final_id():
     visible = _row(1477)
     hidden = _row(1491, native="B", hidden=True)
     result = _compare([_feed()], [visible])
-    assert result["in_sync"] is True
+    assert result["in_sync"] is False  # the stored balance is out of date
     assert result["running_balance_mismatches"][0]["investec_running_balance"] == pytest.approx(500.0)
     day = date(2026, 12, 30)
     [pair] = hidden_pairs([_feed()], [visible], [hidden], day, day)

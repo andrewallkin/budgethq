@@ -7,7 +7,7 @@ credit behind each tag comes from the list agreed in issue #126.
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime
+from datetime import datetime
 
 import sqlalchemy as sa
 
@@ -22,6 +22,7 @@ from .legacy_budget_figures import (
     user_ids_with_transactions,
 )
 from .money_model_log import insert_row, update_row
+from .utils import sast_today
 
 logger = logging.getLogger(__name__)
 REVISION = "059_covers"
@@ -225,7 +226,7 @@ def _live_figures(conn, user_id: int, waiting: set | None = None) -> dict:
     current = FIRST_LIVE_PERIOD
     while True:
         period = LegacyPeriod(conn, user_id, *current)
-        if current != FIRST_LIVE_PERIOD and period.from_date > date.today():
+        if current != FIRST_LIVE_PERIOD and period.from_date > sast_today():
             return figures
         transactions = [txn for txn in period.transactions if txn.id not in (waiting or ())]
         answer = api_comparison(period, transactions=transactions, use_funding=waiting is None)

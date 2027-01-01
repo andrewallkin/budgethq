@@ -1,5 +1,6 @@
 """Loan payments and moves between the user's own accounts (issue #126, phase 4)."""
 from datetime import date
+from unittest.mock import MagicMock
 
 import pytest
 import sqlalchemy as sa
@@ -8,13 +9,14 @@ from fastapi.testclient import TestClient
 
 from .money_db import MoneyDb, january
 
-from app import auth, database, models  # noqa: E402
+from app import auth, database, investec_reconcile, investec_sync, models  # noqa: E402
 from app.account_types import set_investec_account_type  # noqa: E402
 from app.budget_figures import period_figures  # noqa: E402
 from app.loan_payments_upgrade import REVISION, UpgradeError, _check, upgrade_data  # noqa: E402
 from app.money_model_log import revert  # noqa: E402
 from app.own_account_moves import classify_moves, pair_moves, set_receiving_account, unclear_moves  # noqa: E402
-from app.routers import external_budget, external_investec, investec, manual_accounts  # noqa: E402
+from app.utils import sast_today  # noqa: E402
+from app.routers import external_budget, external_investec, external_manual_accounts, investec, manual_accounts  # noqa: E402
 from app.transaction_mutations import set_transaction_category  # noqa: E402
 
 TODAY = date(2026, 12, 31)
@@ -38,7 +40,7 @@ def spent(money):
 def client(money):
     app = FastAPI()
     app.include_router(investec.router)
-    for module in (manual_accounts, external_investec, external_budget):
+    for module in (external_manual_accounts, manual_accounts, external_investec, external_budget):
         app.include_router(module.router, prefix="/api")
     app.dependency_overrides[database.get_db] = lambda: money.db
     for dependency in (
@@ -221,7 +223,8 @@ def test_account_types_through_both_apis(money):
     assert http.patch(external, json={"account_type": "other"}).status_code == 400
     assert http.patch(external, json={}).status_code == 400
     assert http.patch(f"/api/investec/accounts/{money.daily.id}", json={"account_type": "loan"}).status_code == 400
-    assert http.patch(url, json={"is_primary": True}).json()["account_type"] == "transactional"
+    assert http.patch(url, json={"is_primary": True}).status_code == 400
+    assert http.patch(url, json={"is_primary": True, "account_type": "transactional"}).status_code == 200
 
 
 def test_manual_account_needs_a_type(money):
@@ -263,6 +266,7 @@ def snapshot(money):
 
 def test_upgrade_matches_the_agreed_figures_and_reverts(money):
     january(money)
+    money.clear_types()
     money.add(
         models.CategorizationRule(
             id=78, user_id=money.user.id, pattern="vf", category="bills", is_active=True, priority=1, usage_count=0
@@ -270,16 +274,13 @@ def test_upgrade_matches_the_agreed_figures_and_reverts(money):
     )
     before = snapshot(money)
     with money.engine.begin() as conn:
-        assert upgrade_data(conn, TODAY)["lines"] == 1
+        assert upgrade_data(conn, TODAY) == 1
     money.db.expire_all()
     result = period_figures(money.db, money.user, 2027, 1, TODAY)
     assert (result["budget"], result["spent"], result["left_to_spend"]) == (40602.78, 14003.92, 26598.86)
     assert result["tiers"]["fixed"]["budgeted"] == 23477.78
-    assert result["tiers"]["fixed"]["spent"] == 8094.53
     assert money.db.get(models.CategorizationRule, 78).is_active is False
-    for txn_id in (1405, 1415):
-        assert money.db.get(models.BankTransaction, txn_id).receiving_account_id == money.loan.id
-    assert money.loan.account_type == "loan"
+    assert [account.account_type for account in money.db.query(models.InvestecAccount)] == [None] * 4
     with money.engine.begin() as conn:
         revert(conn, REVISION)
     assert snapshot(money) == before
@@ -287,13 +288,99 @@ def test_upgrade_matches_the_agreed_figures_and_reverts(money):
 
 def test_upgrade_leaves_other_users_rules_and_lines(money):
     money.plan(2027, 1, ("bills", 700, {"name": "VF - Interest"}))
+    money.debit(5, "bills")
     with money.engine.begin() as conn:
-        assert upgrade_data(conn, TODAY)["lines"] == 0
+        assert upgrade_data(conn, TODAY) == 0
+
+
+def test_upgrade_stops_if_the_line_is_inherited_from_an_older_plan(money):
+    money.plan(2026, 12, ("bills", 700, {"name": "VF - Interest"}))
+    money.debit(21000, "loan_repayment", id=1415)
+    with money.engine.connect() as conn, pytest.raises(UpgradeError, match="still shows"):
+        upgrade_data(conn, TODAY)
 
 
 def test_upgrade_stops_on_an_unexplained_change():
-    old = {(2027, 1): ({"spent": 10.0, "budget": 100.0}, {1: 10.0})}
-    with pytest.raises(UpgradeError, match="#1"):
-        _check(old, {(2027, 1): ({"spent": 20.0, "budget": 100.0}, {1: 20.0})}, set(), [])
+    old = {(2027, 1): {"spent": 10.0, "budget": 100.0}}
+    with pytest.raises(UpgradeError, match="Spent"):
+        _check(old, {(2027, 1): {"spent": 20.0, "budget": 100.0}}, [])
     with pytest.raises(UpgradeError, match="Budget"):
-        _check(old, {(2027, 1): ({"spent": 10.0, "budget": 90.0}, {1: 10.0})}, set(), [700.0])
+        _check(old, {(2027, 1): {"spent": 10.0, "budget": 90.0}}, [700.0])
+
+
+# --- Accounts without a type --------------------------------------------------------
+
+
+def test_no_type_is_ever_worked_out_from_a_name(money):
+    """Names that used to be guessed as loans stay unset, however the account is made."""
+    http = client(money)
+    made = http.post("/api/external/manual-accounts", json={"name": "Home loan finance credit"}).json()
+    assert made["account_type"] is None
+    account = money.add(
+        models.InvestecAccount(
+            user_id=money.user.id,
+            investec_account_id="x",
+            account_name="Instalment Sale Loan Account",
+            product_name="Vehicle Finance",
+            account_number="1",
+            is_active=True,
+        )
+    )
+    debit = money.debit(75, None)
+    money.credit(75, None, account=account)
+    classify(money)
+    assert account.account_type is None
+    assert debit.category == "transfers"
+    assert spent(money) == 0
+    flagged = period_figures(money.db, money.user, 2027, 1, TODAY)["accounts_without_type"]
+    assert [(row["source"], row["account_id"]) for row in flagged] == [("investec", account.id), ("manual", made["id"])]
+
+
+def test_sync_stores_new_accounts_without_a_type(money, monkeypatch):
+    service = MagicMock()
+    service.return_value.list_accounts.return_value = [
+        {"accountId": "new-loan", "accountNumber": "9", "accountName": "Mr A", "productName": "Instalment Sale Loan Account"}
+    ]
+    service.return_value.get_account_balance.return_value = {"currentBalance": 1, "availableBalance": 1}
+    monkeypatch.setattr(investec_sync, "InvestecService", service)
+    monkeypatch.setattr(investec_sync, "decrypt_api_key", lambda value: value)
+    money.user.investec_client_id = money.user.investec_client_secret = money.user.investec_api_key = "k"
+    investec_sync._sync_user_accounts(money.db, money.user)
+    stored = money.db.query(models.InvestecAccount).filter_by(investec_account_id="new-loan").one()
+    assert stored.account_type is None
+
+
+@pytest.mark.parametrize("through", ["website", "api"])
+def test_setting_the_type_after_deploying_sorts_out_the_loan_payments(money, through):
+    rows = january(money)
+    money.clear_types()
+    interest = money.debit(418.54, "loan_repayment", account=money.loan, day="2026-12-30", transaction_category="FeesAndInterest")
+    classify(money)
+    # Until then an existing category stays, so nothing already counted disappears.
+    assert rows["loan_extra"].category == "loan_repayment"
+    assert spent(money) == pytest.approx(14422.46)
+    http = client(money)
+    money.loan.account_number = "1"
+    path = "/api/investec/accounts/" if through == "website" else "/api/external/investec/account-settings/"
+    response = http.patch(f"{path}{money.loan.id}", json={"account_type": "loan"})
+    assert response.json()["account_type"] == "loan"
+    assert spent(money) == 14003.92
+    assert rows["loan_extra"].receiving_account_id == rows["loan_gift"].receiving_account_id == money.loan.id
+    assert interest.category == "loan_repayment"
+
+
+@pytest.mark.parametrize("live,expected", [(500.0, True), (450.0, False)])
+def test_reconcile_is_not_in_sync_when_the_latest_balance_differs(money, monkeypatch, live, expected):
+    clean = {"in_sync": True, "missing_from_budgethq": [], "extra_in_budgethq": [], "running_balance_mismatches": []}
+    monkeypatch.setattr(investec_reconcile, "compare_feed", lambda *args, **kwargs: dict(clean))
+    monkeypatch.setattr(
+        investec_reconcile, "_latest_balance", lambda *args: {"matches": live == 500.0, "investec_balance": live}
+    )
+    monkeypatch.setattr(investec_reconcile, "InvestecService", MagicMock())
+    monkeypatch.setattr(investec_reconcile, "decrypt_api_key", lambda value: value)
+    money.user.investec_client_id = money.user.investec_client_secret = money.user.investec_api_key = "k"
+    money.clear_types()
+    today = sast_today().isoformat()
+    result = investec_reconcile.reconcile_account(money.db, money.user, money.daily.id, today, today)
+    assert result["in_sync"] is expected
+    assert len(result["accounts_without_type"]) == 4

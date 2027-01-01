@@ -1,5 +1,4 @@
 import logging
-from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -19,6 +18,7 @@ from ..frozen_periods import is_before_live
 from ..period_pdf import period_pdf_response
 from ..payslip_budget import monthly_budget_income_for_user
 from ..transaction_categories import BUDGET_TRANSACTION_CATEGORIES
+from ..utils import sast_today
 
 logger = logging.getLogger(__name__)
 
@@ -201,7 +201,7 @@ async def save_budget(
     if (data.period_end_year is None) != (data.period_end_month is None):
         raise HTTPException(status_code=400, detail="period_end_year and period_end_month must be provided together")
     if data.period_end_year is None:
-        year, month = current_end_month(date.today(), start_day)
+        year, month = current_end_month(sast_today(), start_day)
     else:
         year, month = data.period_end_year, data.period_end_month
         if not (2000 <= year <= 2100 and 1 <= month <= 12):
@@ -213,7 +213,7 @@ async def save_budget(
         year,
         month,
         start_day,
-        date.today(),
+        sast_today(),
     )
     if not choice.editable:
         raise HTTPException(status_code=400, detail="This period is closed and cannot be edited")
@@ -301,7 +301,7 @@ async def get_current_budget_period(
     db: Session = Depends(database.get_db),
 ):
     """Get from_date and to_date for the budget period containing today."""
-    from_date, to_date, year, month = get_current_period_for_user(db, current_user, date.today())
+    from_date, to_date, year, month = get_current_period_for_user(db, current_user, sast_today())
     return {
         "from_date": from_date.isoformat(),
         "to_date": to_date.isoformat(),
@@ -482,7 +482,7 @@ async def get_budget_comparison(
     if (year is None) != (month is None):
         raise HTTPException(status_code=400, detail="year and month must be provided together")
     if year is None:
-        year, month = get_current_period_for_user(db, current_user, date.today())[2:]
+        year, month = get_current_period_for_user(db, current_user, sast_today())[2:]
     return period_figures(db, current_user, year, month)
 
 

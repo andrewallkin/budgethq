@@ -113,3 +113,11 @@ test('a failed load shows an error and no zero figures', async () => {
     expect((await screen.findByRole('alert')).textContent).toContain('Could not load budget analysis')
     expect(screen.queryByRole('region', { name: 'Budget figures' })).toBeNull()
 })
+
+test('asks for missing account types and links to Accounts', async () => {
+    answers['2027-1'] = figures({ accounts_without_type: [{ source: 'investec', account_id: 4, account_name: 'Vehicle Finance' }] })
+    show()
+    const prompt = await screen.findByRole('region', { name: 'Set account type' })
+    expect(prompt.textContent).toContain('Vehicle Finance')
+    expect(within(prompt).getByRole('link', { name: 'Set account types' }).getAttribute('href')).toBe('/investec/accounts')
+})

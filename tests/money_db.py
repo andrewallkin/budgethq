@@ -23,6 +23,7 @@ class MoneyDb:
         self.db = sessionmaker(bind=self.engine, expire_on_commit=False)()
         self.user = self.add(models.User(username="tester", budget_period_start_day=start_day))
         names = ["Daily", "Emergency Fund", "Normal Savings", "Vehicle Finance"]
+        types = ["transactional", "savings", "savings", "loan"]
         self.daily, self.emergency, self.savings, self.loan = [
             self.add(
                 models.InvestecAccount(
@@ -30,12 +31,19 @@ class MoneyDb:
                     investec_account_id=f"acc-{index}",
                     account_name=name,
                     product_name=name,
+                    account_type=types[index - 1],
                     is_primary=index == 1,
                     is_active=True,
                 )
             )
             for index, name in enumerate(names, start=1)
         ]
+
+    def clear_types(self):
+        """As the accounts are straight after migration 061."""
+        for account in (self.daily, self.emergency, self.savings, self.loan):
+            account.account_type = None
+        self.db.commit()
 
     def add(self, row):
         self.db.add(row)

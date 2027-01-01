@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import axios from 'axios'
+import AccountTypePrompt from '../components/AccountTypePrompt'
 import BlurredValue from '../components/BlurredValue'
 import { computeEffectiveEmergencyFund, getEmergencyFundAccount } from '../utils/emergencyFundSource'
 import { SHOW_EMERGENCY_SAVINGS_UI } from '../config/featureFlags'
@@ -55,6 +56,7 @@ const emptyOverview = {
         liabilityTotal: 0,
         count: 0,
         loanCount: 0,
+        withoutType: [],
         lastSynced: null,
         items: [],
         loanItems: [],
@@ -225,6 +227,7 @@ export default function HomeOverview() {
                     liabilityTotal: balances.liabilityTotal,
                     count: balances.cashAccounts.length,
                     loanCount: balances.loanCount,
+                    withoutType: balances.withoutType,
                     lastSynced: lastSynced && !Number.isNaN(lastSynced.getTime())
                         ? lastSynced.toISOString()
                         : null,
@@ -304,6 +307,8 @@ export default function HomeOverview() {
                     {error}
                 </PaperCard>
             ) : null}
+
+            <AccountTypePrompt names={overview.accounts.withoutType} />
 
             <PaperCard className="overflow-hidden">
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">

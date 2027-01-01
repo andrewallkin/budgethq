@@ -20,7 +20,7 @@ from ..database import get_db
 from ..utils import encrypt_api_key, decrypt_api_key, get_sast_now
 from ..investec_reconcile import reconcile_account
 from ..investec_service import InvestecService
-from ..account_types import TRANSACTIONAL, account_type, set_investec_account_type
+from ..account_types import account_type, check_primary_type, set_investec_account_type
 from ..own_account_moves import classify_moves, set_receiving_account
 from ..transaction_categorizer import TransactionCategorizer
 from ..investec_sync import _sync_user_accounts, _sync_account_transactions
@@ -98,7 +98,7 @@ class AccountResponse(BaseModel):
     is_primary: bool
     is_active: bool
     is_emergency_fund_account: bool
-    account_type: str
+    account_type: Optional[str] = None  # None until the user sets it
     last_synced: Optional[datetime]
     balance_updated_at: Optional[datetime]
 
@@ -566,6 +566,9 @@ async def update_account(
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
+    if update.is_primary:
+        check_primary_type(update.account_type or account.account_type)
+
     # If setting as primary, unset other primary accounts
     if update.is_primary:
         db.query(models.InvestecAccount).filter(
@@ -575,8 +578,6 @@ async def update_account(
 
     if update.is_primary is not None:
         account.is_primary = update.is_primary
-        if update.is_primary:
-            set_investec_account_type(db, current_user, account, TRANSACTIONAL)
     if update.account_type is not None:
         set_investec_account_type(db, current_user, account, update.account_type)
     if update.is_active is not None:

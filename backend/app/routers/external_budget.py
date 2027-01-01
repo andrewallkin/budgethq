@@ -3,7 +3,6 @@
 Auth: Authorization: Bearer bhq_... (read-only keys OK on GETs; writes need
 the full-access key). Router pattern mirrors routers/external.py.
 """
-from datetime import date
 from pathlib import Path
 from typing import Optional
 
@@ -47,6 +46,7 @@ from ..transaction_mutations import (
     set_transaction_hidden,
     set_waiting_for_cover,
 )
+from ..utils import sast_today
 
 router = APIRouter(prefix="/external", tags=["external"])
 
@@ -96,7 +96,7 @@ async def get_external_budget_summary(
     db: Session = Depends(database.get_db),
 ):
     income = monthly_budget_income_for_user(db, current_user.id)
-    from_date, to_date, year, month = get_current_period_for_user(db, current_user, date.today())
+    from_date, to_date, year, month = get_current_period_for_user(db, current_user, sast_today())
     plan = load_resolved_plan(db, current_user, year, month)
 
     def _item(c) -> dict:
@@ -167,7 +167,7 @@ async def get_external_budget_comparison(
         if not (2000 <= year <= 2100 and 1 <= month <= 12):
             raise HTTPException(status_code=400, detail="period must be YYYY-MM")
     else:
-        _, _, year, month = get_current_period_for_user(db, current_user, date.today())
+        _, _, year, month = get_current_period_for_user(db, current_user, sast_today())
 
     return period_figures(db, current_user, year, month)
 

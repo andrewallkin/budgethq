@@ -51,5 +51,6 @@ describe('summarizeAccountBalances', () => {
         const blank = summarizeAccountBalances([{ id: 1, is_active: true }], [{ id: 2, name: 'Manual' }])
         assert.equal(blank.cashTotal, 0)
         assert.equal(blank.cashAccounts.length, 2)
+        assert.deepEqual(blank.withoutType, ['Investec', 'Manual'])
     })
 })

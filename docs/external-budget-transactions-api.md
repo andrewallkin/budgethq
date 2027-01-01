@@ -297,6 +297,7 @@ curl -s "https://budgethq.andrewallkin.com/api/external/budget/comparison?period
 | `frozen` | `true` for periods before 2027-01. Their figures were saved once and never change |
 | `budget`, `extra_money_in`, `spent`, `left_to_spend` | The four figures |
 | `waiting_for_cover[]` | `{id, description, date, category, status, amount, covered_amount, uncovered_amount, note}` for each waiting debit |
+| `accounts_without_type[]` | `{source, account_id, account_name}` for each account the user still has to give a type. Loan payments may be wrong until this is empty. Tell the user; don't guess. Always empty for saved periods |
 | `waiting_for_cover_total` | Sum of their `uncovered_amount` |
 | `covers_total` | Covers on this period's debits only, not a lifetime total |
 | `upcoming_committed_unpaid` | Fixed budget not spent yet |
@@ -307,6 +308,7 @@ curl -s "https://budgethq.andrewallkin.com/api/external/budget/comparison?period
 
 ### Notes
 
+- Removed endpoints: `PATCH /transactions/{id}/funding` and `GET /transactions/{id}/link-candidates` return `404`. Funding fields on splits and pending charges return `400` unless they are `null`. Use [covers](#post-transaction-links) and `waiting_for_cover` instead.
 - The old `refunds` object is gone. Use `extra_money_in`, `covers_total` and `credits`.
 - A cover counts in its **debit's** period, whenever the money arrived.
 - In a saved period, total `spent` is before refunds while the tier and category figures are after them, because that is what the page showed at the time.
@@ -424,7 +426,7 @@ curl -s "https://budgethq.andrewallkin.com/api/external/transactions?category=re
 | `description` | Raw bank description |
 | `transaction_date` | `YYYY-MM-DD` |
 | `has_links` | `true` when this row covers, or is covered by, another |
-| `linked_credits` | On a debit: credits covering it: `[{transaction_id, description, amount}]` (`amount` is the covered amount) |
+| `linked_credits` | On a debit: credits covering it: `[{link_id, link_type, transaction_id, description, amount}]`. `amount` is the covered amount. Use `link_id` with `PATCH` and `DELETE /transaction-links/{link_id}`. `link_type` is always `offset` and can be ignored |
 | `linked_debits` | On a credit: debits it covers, same shape |
 
 ### Notes
@@ -572,6 +574,10 @@ curl -s -X PATCH "https://budgethq.andrewallkin.com/api/external/transactions/12
 ```
 
 For a pending charge, send `waiting_for_cover` and `waiting_for_cover_note` to `PATCH /pending-transactions/{pending_key}`. They carry over when it posts.
+
+There are two notes on a pending charge: `note` is the general note, and `waiting_for_cover_note` says who or what will cover it. `PATCH /transactions/{id}/waiting-for-cover` only sets the cover note and accepts either name.
+
+To list debits still waiting, use `GET /transactions?waiting_for_cover=true`. `false` lists everything else.
 
 ---
 

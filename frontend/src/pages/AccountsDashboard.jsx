@@ -9,6 +9,7 @@ import {
 } from '../utils/accountLocalMeta'
 import { summarizeAccountBalances } from '../utils/accountBalances'
 import { ACCOUNT_TYPES, accountTypeLabel } from '../utils/accountTypes'
+import AccountTypePrompt from '../components/AccountTypePrompt'
 import BlurredValue from '../components/BlurredValue'
 import AddManualAccountModal from '../components/AddManualAccountModal'
 import { BankingLoading, BankingPageHeader } from '../components/BankingNav'
@@ -68,11 +69,12 @@ function AccountTypeSelect({ name, value, onChange }) {
         <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--paper-muted)]">
             Type
             <select
-                value={value}
+                value={value || ''}
                 onChange={(event) => onChange(event.target.value)}
                 aria-label={`Account type for ${name}`}
-                className="h-7 cursor-pointer rounded-full border border-[var(--paper-line)] bg-[var(--paper-card)] px-2 text-[11px] font-medium text-[var(--paper-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40"
+                className={`h-7 cursor-pointer rounded-full border ${value ? 'border-[var(--paper-line)]' : 'border-[var(--paper-brick)]'} bg-[var(--paper-card)] px-2 text-[11px] font-medium text-[var(--paper-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40`}
             >
+                {value ? null : <option value="" disabled>Not set</option>}
                 {ACCOUNT_TYPES.map((type) => (
                     <option key={type.value} value={type.value}>{type.label}</option>
                 ))}
@@ -306,6 +308,8 @@ export default function AccountsDashboard() {
             {success && (
                 <PaperCard role="status" className="p-4 text-[var(--paper-olive)]">{success}</PaperCard>
             )}
+
+            <AccountTypePrompt names={balances.withoutType} showLink={false} />
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <PaperCard className="p-5">
@@ -618,9 +622,9 @@ export default function AccountsDashboard() {
                 isOpen={typeChange != null}
                 onClose={() => setTypeChange(null)}
                 onConfirm={handleTypeConfirm}
-                title={`Change type to ${accountTypeLabel(typeChange?.type)}?`}
-                message={`Changing the type of ${typeChange?.name} affects current and future budget figures. Money paid into a loan account counts as spending. Saved periods don't change.`}
-                confirmText="Change type"
+                title={`Set type to ${accountTypeLabel(typeChange?.type)}?`}
+                message={`The type of ${typeChange?.name} affects current and future budget figures. Money paid into a loan account counts as spending. Saved periods don't change.`}
+                confirmText="Set type"
                 variant="warning"
             />
 

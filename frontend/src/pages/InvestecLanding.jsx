@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import axios from 'axios'
 import { CreditCard, Receipt, Tag, TrendingUp } from 'lucide-react'
+import AccountTypePrompt from '../components/AccountTypePrompt'
 import BlurredValue from '../components/BlurredValue'
 import { BankingPageHeader } from '../components/BankingNav'
 import { summarizeAccountBalances } from '../utils/accountBalances'
@@ -47,6 +48,7 @@ export default function InvestecLanding() {
         totalCash: 0,
         liabilityTotal: 0,
         loanCount: 0,
+        withoutType: [],
         lastSynced: null,
     })
 
@@ -85,6 +87,7 @@ export default function InvestecLanding() {
                 totalCash: balances.cashTotal,
                 liabilityTotal: balances.liabilityTotal,
                 loanCount: balances.loanCount,
+                withoutType: balances.withoutType,
                 lastSynced: lastSynced && !Number.isNaN(lastSynced.getTime()) ? lastSynced : null,
             })
         }
@@ -140,6 +143,8 @@ export default function InvestecLanding() {
                     </span>
                 </PaperCard>
             )}
+
+            <AccountTypePrompt names={status.withoutType} />
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {CARDS.map(({ path, label, title, description, icon: Icon }) => (

@@ -19,6 +19,7 @@ from .budget_period import get_period_dates_for_end_month
 from .budget_plans import choose_plan
 from .payslip_budget import monthly_budget_income
 from .transaction_categories import category_label
+from .utils import sast_today
 
 EPSILON = 0.009
 EXPENSE_CATEGORIES = [
@@ -178,7 +179,7 @@ class LegacyPeriod:
     @staticmethod
     def _plan_lines(conn, budgets, year, month, start_day) -> list:
         choice = choose_plan(
-            [(b.period_end_year, b.period_end_month) for b in budgets], year, month, start_day, date.today()
+            [(b.period_end_year, b.period_end_month) for b in budgets], year, month, start_day, sast_today()
         )
         source = next(
             (

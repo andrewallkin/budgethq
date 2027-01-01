@@ -1,7 +1,7 @@
 """Pairs the two sides of money moved between the user's own accounts.
 
 Money into a loan account is a loan payment and counts as spending. Money into
-any other own account is a transfer and doesn't. Only amounts, dates and accounts
+any other own account is a transfer and doesn't. The user sets which accounts are loans. Only amounts, dates and accounts
 are used, never descriptions. When more than one pairing fits, nothing is chosen.
 """
 
@@ -107,8 +107,12 @@ def _user_chose(row) -> bool:
     return bool(row.user_corrected) or row.category_source in ("user", "pending")
 
 
-def plan_changes(rows, loans: set[int], is_live, rule_for=lambda row: None) -> dict[int, dict]:
-    """{transaction id: new column values} to record receiving accounts and categories."""
+def plan_changes(rows, loans: set[int], untyped: set[int], is_live, rule_for=lambda row: None) -> dict[int, dict]:
+    """{transaction id: new column values} to record receiving accounts and categories.
+
+    An account without a type isn't a loan. A payment into one still keeps a category
+    it already has, so a loan payment doesn't drop out of Spent before the type is set.
+    """
     by_id = {row.id: row for row in rows}
     pairs, unclear = pair_moves(rows)
     sources = set(pairs.values())
@@ -143,6 +147,8 @@ def plan_changes(rows, loans: set[int], is_live, rule_for=lambda row: None) -> d
             if receiving in loans:
                 # A loan payment is a fact about the accounts, so it wins over any rule or earlier choice.
                 values |= _set_category(row, "loan_repayment")
+            elif receiving in untyped and row.category and row.category_source != ACCOUNT_SOURCE:
+                pass
             elif receiving is not None:
                 values |= {} if _user_chose(row) else _set_category(row, "transfers")
             else:
@@ -198,6 +204,7 @@ def classify_moves(db: Session, user) -> int:
     live_from = _live_from(db, user)
     accounts = db.query(models.InvestecAccount).filter(models.InvestecAccount.user_id == user.id).all()
     loans = {account.id for account in accounts if account_type(account) == LOAN}
+    untyped = {account.id for account in accounts if account_type(account) is None}
     rules = (
         db.query(models.CategorizationRule)
         .filter(models.CategorizationRule.user_id == user.id, models.CategorizationRule.is_active.is_(True))
@@ -211,7 +218,7 @@ def classify_moves(db: Session, user) -> int:
         )
 
     rows = _candidate_rows(db, user.id, live_from)
-    changes = plan_changes(rows, loans, live_check(live_from), rule_for)
+    changes = plan_changes(rows, loans, untyped, live_check(live_from), rule_for)
     for row in rows:
         for column, value in changes.get(row.id, {}).items():
             setattr(row, column, value)

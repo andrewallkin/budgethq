@@ -1,30 +1,16 @@
-"""What kind of account this is: day-to-day, savings or a loan."""
-
-import re
+"""What kind of account this is: day-to-day, savings or a loan. Only the user decides; it is never guessed."""
 
 from fastapi import HTTPException
 
+from . import models
+
 TRANSACTIONAL, SAVINGS, LOAN = "transactional", "savings", "loan"
 ACCOUNT_TYPES = (TRANSACTIONAL, SAVINGS, LOAN)
-_LOAN_WORDS = re.compile(r"\b(loan|finance|instalment|installment|credit)\b", re.IGNORECASE)
 
 
-def guess_account_type(*names: str | None, is_primary: bool = False) -> str:
-    """A starting point only, from the bank's own product and account names. The user can change it."""
-    if is_primary:
-        return TRANSACTIONAL
-    return LOAN if _LOAN_WORDS.search(" ".join(name for name in names if name)) else SAVINGS
-
-
-def account_type(account) -> str:
-    """The stored type. An account nobody has classified yet gets the starting guess."""
-    return getattr(account, "account_type", None) or guess_account_type(
-        account.product_name, account.account_name, account.reference_name, is_primary=bool(account.is_primary)
-    )
-
-
-def manual_account_type(account) -> str:
-    return getattr(account, "account_type", None) or guess_account_type(account.name)
+def account_type(account) -> str | None:
+    """The type the user set, or None. Migration 060 runs before the column exists."""
+    return getattr(account, "account_type", None)
 
 
 def validated(value: str) -> str:
@@ -33,12 +19,33 @@ def validated(value: str) -> str:
     return value
 
 
+def check_primary_type(value: str | None) -> None:
+    if value not in (None, TRANSACTIONAL):
+        raise HTTPException(status_code=400, detail="Your primary account can only be transactional")
+
+
 def set_investec_account_type(db, user, account, value: str) -> None:
     """Change the type and update the live payments that depend on it. The caller commits."""
     from .own_account_moves import classify_moves
 
-    if account.is_primary and validated(value) != TRANSACTIONAL:
-        raise HTTPException(status_code=400, detail="Your primary account is always transactional")
-    account.account_type = validated(value)
+    validated(value)
+    if account.is_primary:
+        check_primary_type(value)
+    account.account_type = value
     db.flush()
     classify_moves(db, user)
+
+
+def accounts_without_type(db, user_id: int) -> list[dict]:
+    """Every account in use that still needs a type."""
+    investec, manual = models.InvestecAccount, models.ManualBankAccount
+    linked = db.query(investec).filter(
+        investec.user_id == user_id, investec.is_active.isnot(False), investec.account_type.is_(None)
+    )
+    tracked = db.query(manual).filter(
+        manual.user_id == user_id, manual.is_archived.isnot(True), manual.account_type.is_(None)
+    )
+    return [
+        {"source": "investec", "account_id": row.id, "account_name": row.reference_name or row.account_name}
+        for row in linked.order_by(investec.id)
+    ] + [{"source": "manual", "account_id": row.id, "account_name": row.name} for row in tracked.order_by(manual.id)]

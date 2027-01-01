@@ -40,6 +40,18 @@ Budget periods before 2027-01 are frozen ([#126](https://github.com/andrewallkin
 
 Saved rows are never updated. Downgrading past `058` deletes them, and upgrading again saves whatever the database holds at that point, so restore the dump rather than re-running it.
 
+## Deploying the money model (#126)
+
+Do these in order:
+
+1. Take a database dump before merging.
+2. Deploy. Migrations 058 to 061 run together and roll back together if a check fails. The reason is in the deploy log.
+3. **Straight after deploying, set every account's type on the Accounts page, with Vehicle Finance as a loan.** The migration leaves every type empty and nothing is guessed. The 2027-01 loan figures are only right once this is done, because that is when payments into the loan are paired and the loan account's own interest stops counting. Accounts, Home, Banking and Budget Analysis show a prompt until every account has a type.
+4. Read the logs of the first few syncs. Duplicate merging starts in log-only mode, so they say what would be merged without changing anything.
+5. When those look right, set `INVESTEC_SYNC_MERGE_MODE=apply` in the production environment and redeploy. Until then, duplicates are still possible.
+
+Setting types and syncing can update receiving accounts and categories. Downgrading doesn't undo those, so restore the dump to go all the way back.
+
 ## This VPS
 
 The [vps-control-panel](https://github.com/andrewallkin/vps-control-panel) deploys this repository’s `docker-compose.yml` in **image mode**:

@@ -15,14 +15,15 @@ from app.mcp.external_tools import register_external_tools
 from app.mcp.oauth_provider import SCOPE, OwnerOAuthProvider, metadata_url
 
 INSTRUCTIONS = (
-    "Tools for the connected BudgetHQ owner. Each tool returns the same JSON as the "
-    "external API: investments_summary, investments_composition, categories, budget_summary, "
-    "budget_comparison, list_transactions, get_transaction, "
-    "patch_transactions_categories, patch_transaction_category, patch_transaction_hidden, "
-    "post_apply_rules, post_transaction_link, patch_transaction_link, patch_waiting_for_cover, delete_transaction_link, list_manual_accounts, "
-    "get_manual_account, post_manual_account, patch_manual_account, Investec banking tools, "
-    "and Google Sheets investment tools (list_sheets_portfolios, holdings, trades, cash, "
-    "prices, TFSA contributions, history, performance, rebalance). "
+    "Tools for the connected BudgetHQ owner. Every external API route has a tool that returns "
+    "the same JSON: budgets, transactions, covers, pending charges, rules, manual accounts, "
+    "Investec banking, sync and reconcile, and Google Sheets investments. "
+    "Use budget_comparison for Budget, Spent and Left to spend, and budget_safe_to_spend for "
+    "Safe to spend; do not recalculate them. "
+    "A cover (post_transaction_link) links money in to the purchase it pays for. Create one only "
+    "when the user says what the money was for; never suggest or guess it. "
+    "An account's type is null until the user sets it. When accounts_without_type isn't empty, "
+    "tell the user and ask; never work a type out from a name. "
     "Sheets writes apply only to Google Sheets portfolios. Prefer create_sheets_transaction "
     "for share changes. Pass an explicit price_per_share from the broker; do not assume the "
     "Google Sheets mark. Use ticker (JSE:STX40 or NASDAQ:AAPL). If a buy ticker is new, pass "

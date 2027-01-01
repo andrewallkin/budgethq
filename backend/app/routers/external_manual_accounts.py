@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from .. import auth, database, models
-from ..account_types import guess_account_type, manual_account_type, validated
+from ..account_types import account_type, validated
 from ..utils import get_sast_now
 
 router = APIRouter(prefix="/external/manual-accounts", tags=["external"])
@@ -43,7 +43,7 @@ def _serialize(account: models.ManualBankAccount) -> dict:
         "name": account.name,
         "balance": account.balance or 0,
         "is_emergency_savings": account.is_emergency_savings or False,
-        "account_type": manual_account_type(account),
+        "account_type": account_type(account),
         "is_archived": bool(getattr(account, "is_archived", False)),
         "archived_at": account.archived_at.isoformat() + "Z" if getattr(account, "archived_at", None) else None,
         "created_at": account.created_at.isoformat() + "Z" if account.created_at else None,
@@ -109,7 +109,7 @@ async def create_external_manual_account(
         name=data.name,
         balance=data.balance,
         is_emergency_savings=data.is_emergency_savings,
-        account_type=validated(data.account_type) if data.account_type else guess_account_type(data.name),
+        account_type=validated(data.account_type) if data.account_type else None,
     )
     db.add(account)
     db.commit()

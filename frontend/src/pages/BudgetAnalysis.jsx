@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import axios from 'axios'
 import { AlertTriangle, ChevronDown, ChevronRight, Download, Info, Lock } from 'lucide-react'
+import AccountTypePrompt from '../components/AccountTypePrompt'
 import BlurredValue from '../components/BlurredValue'
 import { useAuth } from '../context/AuthContext'
 import { formatCurrency, formatPercent } from '../utils/numberFormatting'
@@ -494,6 +495,8 @@ export default function BudgetAnalysis() {
                     </div>
                 </PaperCard>
             ) : null}
+
+            <AccountTypePrompt names={figures.accounts_without_type?.map((account) => account.account_name)} />
 
             {uncategorizedShare >= 25 && !figures.frozen ? (
                 <PaperCard className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">

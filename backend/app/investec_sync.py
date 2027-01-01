@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from . import models
 from . import rule_matching
-from .account_types import guess_account_type
 from .config import get_settings
 from .database import SessionLocal
 from .investec_service import InvestecService
@@ -117,9 +116,6 @@ def _sync_user_accounts(db: Session, user: models.User):
                 account_name=api_account.get("accountName"),
                 reference_name=api_account.get("referenceName"),
                 product_name=api_account.get("productName"),
-                account_type=guess_account_type(
-                    api_account.get("productName"), api_account.get("accountName"), api_account.get("referenceName")
-                ),
                 last_synced=get_sast_now()
             )
             db.add(new_account)

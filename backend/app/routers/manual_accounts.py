@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import Optional
 from .. import models, database, auth
-from ..account_types import manual_account_type, validated
+from ..account_types import account_type, validated
 from ..utils import get_sast_now
 
 logger = logging.getLogger(__name__)
@@ -46,7 +46,7 @@ async def list_manual_accounts(
             "name": a.name,
             "balance": a.balance or 0,
             "is_emergency_savings": a.is_emergency_savings or False,
-            "account_type": manual_account_type(a),
+            "account_type": account_type(a),
             "is_archived": bool(a.is_archived),
             "archived_at": a.archived_at.isoformat() + "Z" if a.archived_at else None,
             "created_at": a.created_at.isoformat() + "Z" if a.created_at else None,
@@ -86,7 +86,7 @@ async def create_manual_account(
         "name": account.name,
         "balance": account.balance or 0,
         "is_emergency_savings": account.is_emergency_savings or False,
-        "account_type": manual_account_type(account),
+        "account_type": account_type(account),
         "created_at": account.created_at.isoformat() + "Z" if account.created_at else None,
         "updated_at": account.updated_at.isoformat() + "Z" if account.updated_at else None,
     }
@@ -131,7 +131,7 @@ async def update_manual_account(
         "name": account.name,
         "balance": account.balance or 0,
         "is_emergency_savings": account.is_emergency_savings or False,
-        "account_type": manual_account_type(account),
+        "account_type": account_type(account),
         "created_at": account.created_at.isoformat() + "Z" if account.created_at else None,
         "updated_at": account.updated_at.isoformat() + "Z" if account.updated_at else None,
     }

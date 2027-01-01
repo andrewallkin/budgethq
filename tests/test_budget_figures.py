@@ -1,6 +1,6 @@
 """The budget calculation behind every page, the API and the PDF (issue #126)."""
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -357,3 +357,17 @@ def test_gate_stops_on_any_other_difference(money, monkeypatch):
     monkeypatch.setattr(budget_gate, "calculate", wrong)
     with pytest.raises(budget_gate.FiguresDiffer, match="groceries actual"):
         gate(money)
+
+
+def test_the_new_period_starts_at_midnight_in_south_africa(money, monkeypatch):
+    """At 00:30 on the 20th the server's UTC clock still says the 19th."""
+    from app import utils
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 1, 19, 22, 30, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(utils, "datetime", Clock)
+    assert period_figures(money.db, money.user, 2027, 2)["is_current"] is True
+    assert period_figures(money.db, money.user, 2027, 1)["is_current"] is False

@@ -19,6 +19,7 @@ from .investec_matching import (
 )
 from .investec_service import InvestecService
 from .investec_transaction_identity import native_uuid
+from .account_types import accounts_without_type
 from .own_account_moves import unclear_moves
 from .utils import decrypt_api_key, get_sast_now
 
@@ -79,7 +80,7 @@ def compare_feed(feed, rows, from_date: date, to_date: date, fetched_from: date,
     missing = [_feed_payload(m.api_txn) for m in in_scope if m.row is None]
     extra = [_row_payload(r) for r in scoped_rows if id(r) not in matched_rows]
     return {
-        "in_sync": not missing and not extra,
+        "in_sync": not missing and not extra and not mismatches,
         "feed_count": len(in_scope),
         "db_count": len(scoped_rows),
         "missing_from_budgethq": missing,
@@ -199,7 +200,9 @@ def reconcile_account(db: Session, user, account_id: int, from_date: str, to_dat
         "from_date": start.isoformat(),
         "to_date": end.isoformat(),
         **result,
+        "in_sync": result["in_sync"] and (latest is None or latest["matches"] is not False),
         "hidden_duplicate_pairs": hidden_pairs(feed, rows, hidden_rows, start, end),
         "latest_balance_match": latest,
+        "accounts_without_type": accounts_without_type(db, user.id),
         "ambiguous_payments": unclear_moves(db, user, account.id, start, end),
     }

@@ -34,3 +34,10 @@ test('uses the server budget and keeps excluded lines out of the emergency targe
     expect(plain(spending.textContent)).toContain('excluded lines')
     expect(plain(screen.getByText(/^50% of/).textContent)).toContain(money(6000))
 })
+
+test('asks for missing account types, because totals depend on them', async () => {
+    const answers = { '/api/investec/accounts': [{ id: 4, account_name: 'Vehicle Finance', is_active: true, account_type: null }] }
+    vi.spyOn(axios, 'get').mockImplementation(async (url) => ({ data: answers[url] ?? null }))
+    render(<MemoryRouter><HomeOverview /></MemoryRouter>)
+    expect((await screen.findByRole('region', { name: 'Set account type' })).textContent).toContain('Vehicle Finance')
+})

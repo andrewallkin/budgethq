@@ -16,6 +16,7 @@ from .budget_figures import EXPENSE_CATEGORIES, TIERS, accounts_from, calculate
 from .budget_period import adjacent_period
 from .frozen_periods import FIRST_LIVE_PERIOD
 from .legacy_budget_figures import LegacyPeriod, api_comparison, user_ids_with_transactions
+from .utils import sast_today
 
 logger = logging.getLogger("alembic.budget_gate")  # Shown in the deploy log
 ONE_CENT = 0.0151  # each side is rounded to the cent
@@ -65,7 +66,7 @@ def check_live_periods(conn, today: date | None = None) -> int:
             r[0] for r in conn.execute(sa.select(_WAITING.c.id).where(_WAITING.c.user_id == user_id, _WAITING.c.waiting_for_cover))
         }
         live_from = None
-        for period in live_periods(conn, user_id, today or date.today()):
+        for period in live_periods(conn, user_id, today or sast_today()):
             live_from = live_from or period.from_date
             problem = compare(period, new_figures(period, accounts, live_from, waiting), accounts, waiting)
             if problem:

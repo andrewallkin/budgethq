@@ -109,7 +109,7 @@ Requires the **full-access** key.
 | `name` | string | yes | Display name, e.g. `"Holiday Jar"` |
 | `balance` | number | no | Defaults to `0` |
 | `is_emergency_savings` | boolean | no | Defaults to `false` |
-| `account_type` | string | no | `transactional`, `savings` or `loan`. Guessed from the name when left out |
+| `account_type` | string | no | `transactional`, `savings` or `loan`. Left out, it stays `null` until the user sets it. Never work it out from the name |
 
 ```json
 {

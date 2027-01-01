@@ -15,13 +15,14 @@ from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from . import models
-from .account_types import LOAN, account_type
+from .account_types import LOAN, account_type, accounts_without_type
 from .budget_period import get_current_period_for_user, period_has_custom_dates, period_key_for, resolve_period_dates
 from .budget_plans import load_resolved_plan
 from .frozen_periods import FIRST_LIVE_PERIOD, is_before_live
 from .transaction_categories import category_label
 from .transaction_links import load_user_transaction_links
 from .transaction_splits import load_splits_by_transaction
+from .utils import sast_today
 
 TIERS = ("fixed", "disposable")
 EXPENSE_CATEGORIES = [
@@ -321,7 +322,7 @@ def period_figures(db: Session, user, year: int, month: int, today: date | None 
     """What every page, the API and the PDF show for a period."""
     if is_before_live(year, month) and (saved := saved_period(db, user.id, year, month)) is not None:
         return _saved_figures(saved)
-    today = today or date.today()
+    today = today or sast_today()
     from_date, to_date = resolve_period_dates(db, user, year, month)
     links = load_user_transaction_links(db, user.id)
     figures = calculate(
@@ -344,6 +345,7 @@ def period_figures(db: Session, user, year: int, month: int, today: date | None 
         },
         "frozen": False,
         "is_current": current[2:] == (year, month),
+        "accounts_without_type": accounts_without_type(db, user.id),
         **figures,
     }
 
@@ -369,6 +371,7 @@ def _saved_figures(saved: models.FrozenBudgetPeriod) -> dict:
             "period": page["period"],
             "frozen": True,
             "is_current": False,
+            "accounts_without_type": [],
             "budget": budget,
             "extra_money_in": page["available"] - budget,
             "spent": spent,
@@ -417,7 +420,7 @@ def safe_to_spend(db: Session, user, today: date | None = None) -> dict:
     """
     from .pending_transactions import list_pending_annotations
 
-    today = today or date.today()
+    today = today or sast_today()
     from_date, to_date, year, month = get_current_period_for_user(db, user, today)
     figures = period_figures(db, user, year, month, today)
     accounts = load_accounts(db, user.id)
