@@ -25,6 +25,7 @@ def build_transactions_query(
     hidden_only: bool = False,
     include_pending: bool = False,
     status: Optional[str] = None,
+    waiting_for_cover: Optional[bool] = None,
 ) -> Query:
     """Build a filtered BankTransaction query scoped to the user.
 
@@ -81,6 +82,9 @@ def build_transactions_query(
             )
         )
 
+    if waiting_for_cover is not None:
+        query = query.filter(models.BankTransaction.waiting_for_cover.is_(waiting_for_cover))
+
     if hidden_only:
         query = query.filter(models.BankTransaction.hidden.is_(True))
     elif not include_hidden:
@@ -128,32 +132,14 @@ def count_hidden_transactions(
     return build_transactions_query(db, user_id, **filters).count()
 
 
-def parse_date_param(value: str, field_name: str) -> datetime:
-    try:
-        return datetime.strptime(value, "%Y-%m-%d")
-    except ValueError as exc:
-        raise ValueError(f"Invalid {field_name}: expected YYYY-MM-DD") from exc
-
-
-def get_user_accounts_for_export(
-    db: Session,
-    user_id: int,
-    account_ids: List[int],
-) -> List[models.InvestecAccount]:
-    """Return active accounts owned by the user matching the given IDs."""
-    unique_ids = list(dict.fromkeys(account_ids))
-    accounts = (
-        db.query(models.InvestecAccount)
-        .filter(
-            models.InvestecAccount.user_id == user_id,
-            models.InvestecAccount.id.in_(unique_ids),
-            models.InvestecAccount.is_active.is_(True),
-        )
+def daily_account_ids(db: Session, user_id: int) -> set[int]:
+    """The daily spending account, or every account when none is marked primary."""
+    rows = (
+        db.query(models.InvestecAccount.id, models.InvestecAccount.is_primary)
+        .filter(models.InvestecAccount.user_id == user_id)
         .all()
     )
-    if len(accounts) != len(unique_ids):
-        return []
-    return sorted(accounts, key=lambda a: a.id)
+    return {row.id for row in rows if row.is_primary} or {row.id for row in rows}
 
 
 def account_display_name(account: models.InvestecAccount) -> str:

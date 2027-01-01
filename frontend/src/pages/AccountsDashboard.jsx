@@ -3,17 +3,18 @@ import axios from 'axios'
 import { RefreshCw, Star, Shield, AlertTriangle, Plus, Trash2 } from 'lucide-react'
 import { formatCurrency, formatDateSafe, formatDateTimeSafe } from '../utils/numberFormatting'
 import {
-    getAccountKind,
-    setAccountKind,
     setInvestecEmergencyCleared,
     clearInvestecEmergencyCleared,
     withInvestecEmergencyOverlay,
 } from '../utils/accountLocalMeta'
 import { summarizeAccountBalances } from '../utils/accountBalances'
+import { ACCOUNT_TYPES, accountTypeLabel } from '../utils/accountTypes'
+import AccountTypePrompt from '../components/AccountTypePrompt'
 import BlurredValue from '../components/BlurredValue'
 import AddManualAccountModal from '../components/AddManualAccountModal'
 import { BankingLoading, BankingPageHeader } from '../components/BankingNav'
 import ConfirmModal from '../components/ConfirmModal'
+import SyncIntegrityPanel from '../components/SyncIntegrityPanel'
 import { useAutoClearingMessage } from '../hooks/useAutoClearingMessage'
 import {
     PaperCard,
@@ -34,9 +35,6 @@ const compactToggle =
     'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50'
 const compactIdle = `${compactToggle} border border-[var(--paper-line)] bg-transparent text-[var(--paper-muted)] hover:border-[var(--paper-ink)] hover:text-[var(--paper-ink)]`
 const compactOn = `${compactToggle} border border-[var(--paper-ink)]/25 bg-[var(--paper-canvas)] text-[var(--paper-ink)]`
-const kindIdle = `${compactToggle} border-0 text-[var(--paper-muted)] hover:text-[var(--paper-ink)]`
-const kindOn = `${compactToggle} border-0 bg-[var(--paper-ink)] text-[var(--paper-card)]`
-const kindLoanOn = `${compactToggle} border-0 bg-[var(--paper-brick)]/12 text-[var(--paper-brick)]`
 
 function StatusMarks({ marks }) {
     const visible = marks.filter(Boolean)
@@ -66,30 +64,22 @@ function MetaFacts({ items }) {
     )
 }
 
-function KindToggle({ kind, onChange }) {
+function AccountTypeSelect({ name, value, onChange }) {
     return (
-        <div
-            role="group"
-            aria-label="Account type"
-            className="inline-flex rounded-full border border-[var(--paper-line)] p-0.5"
-        >
-            <button
-                type="button"
-                aria-pressed={kind !== 'loan'}
-                onClick={() => onChange('cash')}
-                className={kind !== 'loan' ? kindOn : kindIdle}
+        <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--paper-muted)]">
+            Type
+            <select
+                value={value || ''}
+                onChange={(event) => onChange(event.target.value)}
+                aria-label={`Account type for ${name}`}
+                className={`h-7 cursor-pointer rounded-full border ${value ? 'border-[var(--paper-line)]' : 'border-[var(--paper-brick)]'} bg-[var(--paper-card)] px-2 text-[11px] font-medium text-[var(--paper-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40`}
             >
-                Cash
-            </button>
-            <button
-                type="button"
-                aria-pressed={kind === 'loan'}
-                onClick={() => onChange('loan')}
-                className={kind === 'loan' ? kindLoanOn : kindIdle}
-            >
-                Loan
-            </button>
-        </div>
+                {value ? null : <option value="" disabled>Not set</option>}
+                {ACCOUNT_TYPES.map((type) => (
+                    <option key={type.value} value={type.value}>{type.label}</option>
+                ))}
+            </select>
+        </label>
     )
 }
 
@@ -119,6 +109,7 @@ export default function AccountsDashboard() {
     const [addModalOpen, setAddModalOpen] = useState(false)
     const [editingBalanceId, setEditingBalanceId] = useState(null)
     const [editingBalanceValue, setEditingBalanceValue] = useState('')
+    const [typeChange, setTypeChange] = useState(null)
     const [metaVersion, setMetaVersion] = useState(0)
 
     const bumpMeta = () => setMetaVersion((n) => n + 1)
@@ -187,9 +178,16 @@ export default function AccountsDashboard() {
         }
     }
 
-    const handleKindChange = (source, accountId, kind) => {
-        setAccountKind(source, accountId, kind)
-        bumpMeta()
+    const handleTypeConfirm = async () => {
+        const { url, name, type } = typeChange
+        setError('')
+        try {
+            await axios.patch(url, { account_type: type })
+            setSuccess(`${name} is now ${accountTypeLabel(type).toLowerCase()}`)
+            await fetchAllAccounts()
+        } catch (err) {
+            setError(err.response?.data?.detail || 'Failed to change the account type')
+        }
     }
 
     const handleDeactivateRequest = (accountId) => {
@@ -301,15 +299,17 @@ export default function AccountsDashboard() {
             />
 
             {error && (
-                <PaperCard className="flex items-center gap-2 p-4 text-[var(--paper-brick)]">
+                <PaperCard role="alert" className="flex items-center gap-2 p-4 text-[var(--paper-brick)]">
                     <AlertTriangle className="h-5 w-5 shrink-0" />
                     <span>{error}</span>
                 </PaperCard>
             )}
 
             {success && (
-                <PaperCard className="p-4 text-[var(--paper-olive)]">{success}</PaperCard>
+                <PaperCard role="status" className="p-4 text-[var(--paper-olive)]">{success}</PaperCard>
             )}
+
+            <AccountTypePrompt names={balances.withoutType} showLink={false} />
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <PaperCard className="p-5">
@@ -367,8 +367,7 @@ export default function AccountsDashboard() {
                 ) : (
                     <div className={`mt-1 ${paperDivider}`}>
                         {sortedInvestecAccounts.map((account) => {
-                            const kind = getAccountKind('investec', account)
-                            const isLoan = kind === 'loan'
+                            const isLoan = account.account_type === 'loan'
                             const balance = account.current_balance || 0
                             const headline = account.reference_name || account.product_name || 'Investec'
                             const subline =
@@ -456,9 +455,10 @@ export default function AccountsDashboard() {
                                             <Shield className="h-3 w-3" />
                                             Emergency
                                         </button>
-                                        <KindToggle
-                                            kind={kind}
-                                            onChange={(next) => handleKindChange('investec', account.id, next)}
+                                        <AccountTypeSelect
+                                            name={account.account_name}
+                                            value={account.account_type}
+                                            onChange={(type) => setTypeChange({ url: `/api/investec/accounts/${account.id}`, name: account.account_name, type })}
                                         />
                                         <button
                                             type="button"
@@ -499,8 +499,7 @@ export default function AccountsDashboard() {
                 ) : (
                     <div className={`mt-1 ${paperDivider}`}>
                         {manualAccounts.filter((account) => showArchived || !account.is_archived).map((account) => {
-                            const kind = getAccountKind('manual', account)
-                            const isLoan = kind === 'loan'
+                            const isLoan = account.account_type === 'loan'
                             const balance = account.balance || 0
 
                             return (
@@ -574,9 +573,10 @@ export default function AccountsDashboard() {
                                                     <Shield className="h-3 w-3" />
                                                     Emergency
                                                 </button>
-                                                <KindToggle
-                                                    kind={kind}
-                                                    onChange={(next) => handleKindChange('manual', account.id, next)}
+                                                <AccountTypeSelect
+                                                    name={account.name}
+                                                    value={account.account_type}
+                                                    onChange={(type) => setTypeChange({ url: `/api/manual-accounts/${account.id}`, name: account.name, type })}
                                                 />
                                                 <button
                                                     type="button"
@@ -607,6 +607,8 @@ export default function AccountsDashboard() {
                 )}
             </PaperCard>
 
+            <SyncIntegrityPanel accounts={accounts} />
+
             <AddManualAccountModal
                 isOpen={addModalOpen}
                 onClose={() => setAddModalOpen(false)}
@@ -614,6 +616,16 @@ export default function AccountsDashboard() {
                     setSuccess('Manual account added')
                     fetchAllAccounts()
                 }}
+            />
+
+            <ConfirmModal
+                isOpen={typeChange != null}
+                onClose={() => setTypeChange(null)}
+                onConfirm={handleTypeConfirm}
+                title={`Set type to ${accountTypeLabel(typeChange?.type)}?`}
+                message={`The type of ${typeChange?.name} affects current and future budget figures. Money paid into a loan account counts as spending. Saved periods don't change.`}
+                confirmText="Set type"
+                variant="warning"
             />
 
             <ConfirmModal

@@ -14,7 +14,9 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 
 from .. import auth, database, models
+from ..account_types import account_type, set_investec_account_type
 from ..investec_movement_text import normalize_amount, render_bubble
+from ..investec_reconcile import reconcile_account
 from ..investec_service import InvestecService
 from ..investec_sync import sync_status_for_user, sync_user_transactions_now
 from ..telegram_connection import telegram_failure_text
@@ -164,6 +166,65 @@ async def external_sync_status(
     db: Session = Depends(database.get_db),
 ):
     return sync_status_for_user(db, current_user.id)
+
+
+@router.get("/reconcile")
+def reconcile_investec_account(
+    account_id: int = Query(..., description="BudgetHQ account id"),
+    from_date: str = Query(...),
+    to_date: str = Query(...),
+    current_user: models.User = Depends(auth.get_user_from_external_api_key),
+    db: Session = Depends(database.get_db),
+):
+    """Compare stored transactions with the live Investec feed. Writes nothing."""
+    return reconcile_account(db, current_user, account_id, from_date, to_date)
+
+
+def _account_settings(account: models.InvestecAccount) -> dict[str, Any]:
+    return {
+        "account_id": account.id,
+        "investec_account_id": account.investec_account_id,
+        "account_name": account.reference_name or account.account_name,
+        "is_primary": bool(account.is_primary),
+        "is_active": bool(account.is_active),
+        "account_type": account_type(account),
+    }
+
+
+@router.get("/account-settings")
+async def list_account_settings(
+    current_user: models.User = Depends(auth.get_user_from_external_api_key),
+    db: Session = Depends(database.get_db),
+):
+    """BudgetHQ's own ids and account types. Doesn't call Investec."""
+    accounts = (
+        db.query(models.InvestecAccount)
+        .filter(models.InvestecAccount.user_id == current_user.id)
+        .order_by(models.InvestecAccount.id)
+        .all()
+    )
+    return {"accounts": [_account_settings(account) for account in accounts]}
+
+
+@router.patch("/account-settings/{account_id}")
+async def update_account_settings(
+    account_id: int,
+    body: dict = Body(...),
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    """Change an account's type. This changes current and future budget figures."""
+    account = (
+        db.query(models.InvestecAccount)
+        .filter(models.InvestecAccount.id == account_id, models.InvestecAccount.user_id == current_user.id)
+        .first()
+    )
+    if account is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    set_investec_account_type(db, current_user, account, body.get("account_type"))
+    db.commit()
+    db.refresh(account)
+    return _account_settings(account)
 
 
 @router.get("/accounts")

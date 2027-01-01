@@ -1,5 +1,3 @@
-import { getAccountKind } from './accountLocalMeta.js'
-
 const toAmount = (value) => {
     const n = Number(value)
     return Number.isFinite(n) ? n : 0
@@ -20,17 +18,18 @@ const byValueDesc = (a, b) => b.value - a.value
 export function summarizeAccountBalances(
     investecAccounts = [],
     manualAccounts = [],
-    getKind = getAccountKind,
 ) {
     const investecList = Array.isArray(investecAccounts) ? investecAccounts : []
     const manualList = Array.isArray(manualAccounts) ? manualAccounts : []
 
+    const withoutType = []
     const cashInvestec = []
     const loanInvestec = []
     for (const account of investecList) {
         if (account.is_active === false) continue
         const stored = toAmount(account.current_balance)
-        const isLoan = getKind('investec', account) === 'loan'
+        const isLoan = account.account_type === 'loan'
+        if (!account.account_type) withoutType.push(account.reference_name || account.account_name || 'Investec')
         const line = mapLine('investec', account.id, investecName(account), stored, isLoan)
         if (isLoan) loanInvestec.push(line)
         else cashInvestec.push(line)
@@ -40,7 +39,8 @@ export function summarizeAccountBalances(
     const loanManual = []
     for (const account of manualList) {
         const stored = toAmount(account.balance)
-        const isLoan = getKind('manual', account) === 'loan'
+        const isLoan = account.account_type === 'loan'
+        if (!account.account_type) withoutType.push(account.name || 'Account')
         const line = mapLine('manual', account.id, account.name || 'Account', stored, isLoan)
         if (isLoan) loanManual.push(line)
         else cashManual.push(line)
@@ -62,5 +62,6 @@ export function summarizeAccountBalances(
         cashTotal,
         liabilityTotal,
         loanCount: loanAccounts.length,
+        withoutType, // names; counted as cash until the user sets a type
     }
 }

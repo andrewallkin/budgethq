@@ -143,6 +143,39 @@ class Budget(Base):
     categories = relationship("BudgetCategory", back_populates="budget")
 
 
+class FrozenBudgetPeriod(Base):
+    """A budget period saved as the page showed it. Rows are never updated."""
+    __tablename__ = "frozen_budget_periods"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "period_end_year", "period_end_month", name="uq_frozen_budget_periods_user_period"
+        ),
+    )
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    period_end_year = Column(Integer, nullable=False)
+    period_end_month = Column(Integer, nullable=False)
+    # True for 2027-01, which is saved for comparison only and stays live.
+    is_baseline = Column(Boolean, nullable=False, server_default="false", default=False)
+    payload = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=False)
+    # What the API returned for the same period, kept for audit only.
+    api_response = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=False)
+    captured_at = Column(DateTime, default=get_sast_now)
+
+
+class MoneyModelChange(Base):
+    """What a data migration changed, so its downgrade can put it back."""
+    __tablename__ = "money_model_changes"
+
+    id = Column(Integer, primary_key=True)
+    revision = Column(String(40), nullable=False, index=True)
+    table_name = Column(String(64), nullable=False)
+    row_id = Column(Integer, nullable=False)
+    action = Column(String(10), nullable=False)  # insert, update or delete
+    old_values = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
+
+
 class EmergencySavings(Base):
     __tablename__ = "emergency_savings"
 
@@ -557,6 +590,7 @@ class InvestecAccount(Base):
 
     # Metadata
     is_primary = Column(Boolean, default=False)  # Primary spending account
+    account_type = Column(String(20), nullable=True)  # transactional, savings or loan; see account_types.py
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=get_sast_now)
     last_synced = Column(DateTime, nullable=True)
@@ -638,6 +672,8 @@ class BankTransaction(Base):
     # only inserts newly-seen investec_uuid rows) and excluded from budgets,
     # comparisons, and listings unless explicitly requested.
     hidden = Column(Boolean, nullable=False, server_default="false", default=False)
+    # Savings tags were replaced by covers in issue #126. Kept for one release
+    # so the conversion can be undone; nothing reads them.
     funded_by_manual_account_id = Column(
         Integer, ForeignKey("manual_bank_accounts.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -649,6 +685,17 @@ class BankTransaction(Base):
     applied_rule_id = Column(Integer, ForeignKey("categorization_rules.id", ondelete="SET NULL"), nullable=True)
     category_source = Column(String(10), nullable=True)
     budget_period_override = Column(String(7), nullable=True, index=True)
+    # Left out of Spent until a payout covers it, or the user clears the flag.
+    waiting_for_cover = Column(Boolean, nullable=False, server_default="false", default=False)
+    waiting_for_cover_note = Column(String(255), nullable=True)
+    # Which of the user's own accounts this debit went to, and whether pairing ("auto")
+    # or the user ("user") said so. "user" with no account means none of them.
+    receiving_account_id = Column(Integer, ForeignKey("investec_accounts.id", ondelete="SET NULL"), nullable=True)
+    receiving_account_source = Column(String(10), nullable=True)
+    # Set when sync stores a row that may be a second copy of another one.
+    possible_duplicate_of_id = Column(
+        Integer, ForeignKey("bank_transactions.id", ondelete="SET NULL"), nullable=True
+    )
 
     # Metadata
     synced_at = Column(DateTime, default=get_sast_now)
@@ -680,7 +727,7 @@ class BankTransaction(Base):
 
 
 class TransactionLink(Base):
-    """Links part of an offset credit (refund/reimbursement) to an original debit expense."""
+    """A cover: part or all of a credit paying for part or all of a debit."""
     __tablename__ = "transaction_links"
     __table_args__ = (
         UniqueConstraint(
@@ -695,7 +742,7 @@ class TransactionLink(Base):
     debit_transaction_id = Column(Integer, ForeignKey("bank_transactions.id"), index=True)
     credit_transaction_id = Column(Integer, ForeignKey("bank_transactions.id"), index=True)
     amount = Column(Float, nullable=False)
-    link_type = Column(String(20), nullable=False, server_default="offset", default="offset")
+    link_type = Column(String(20), nullable=False, server_default="offset", default="offset")  # no longer used
     created_at = Column(DateTime, default=get_sast_now)
 
     owner = relationship("User")
@@ -721,6 +768,7 @@ class ManualBankAccount(Base):
     name = Column(String)
     balance = Column(Float, default=0)
     is_emergency_savings = Column(Boolean, default=False)
+    account_type = Column(String(20), nullable=True)  # transactional, savings or loan
     is_archived = Column(Boolean, nullable=False, server_default="false", default=False)
     archived_at = Column(DateTime, nullable=True)
 
@@ -989,6 +1037,8 @@ class PendingTransactionAnnotation(Base):
     funded_by_investec_account_id = Column(Integer, ForeignKey("investec_accounts.id", ondelete="SET NULL"), nullable=True)
     funded_amount = Column(Float, nullable=True)
     note = Column(String(255), nullable=True)
+    waiting_for_cover = Column(Boolean, nullable=False, server_default="false", default=False)
+    waiting_for_cover_note = Column(String(255), nullable=True)
     matched_transaction_id = Column(Integer, ForeignKey("bank_transactions.id", ondelete="SET NULL"), nullable=True)
     status = Column(String(20), nullable=False, server_default="pending", default="pending")
     first_seen_at = Column(DateTime, nullable=True)

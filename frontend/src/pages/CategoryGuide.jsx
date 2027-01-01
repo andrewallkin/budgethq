@@ -31,7 +31,7 @@ const KIND_FILTERS = [
 const KIND_META = {
     income: {
         label: 'Income',
-        hint: 'Money in. Reimbursements offset spend; they are not earnings.',
+        hint: 'Money in. Reimbursements and refunds are not earnings; use them to cover what they paid for.',
         chip: 'bg-[var(--paper-olive)]/12 text-[var(--paper-olive)]',
     },
     expense: {
@@ -54,7 +54,7 @@ function kindFor(cat) {
 
 function categoryNote(cat, showInvestecNav) {
     if (cat === 'reimbursements' && showInvestecNav) {
-        return 'Not earnings. Link to the expense you fronted to reduce that category’s spend.'
+        return 'Not earnings. Use it to cover the purchase you fronted, which takes the covered amount out of Spent. Anything left over is Extra money in.'
     }
     if (cat === 'transfers') {
         return showInvestecNav
@@ -62,7 +62,7 @@ function categoryNote(cat, showInvestecNav) {
             : 'Moving money between your own accounts does not change budget totals.'
     }
     if (cat === 'refund' && showInvestecNav) {
-        return 'Not earnings. Link to the original debit, or leave unlinked for envelope headroom.'
+        return 'Not earnings. Use it to cover the original purchase. Anything left over is Extra money in.'
     }
     if (cat === 'uncategorized' && showInvestecNav) {
         return 'Uncategorized transactions sit in Analysis until a rule or manual category is set.'

@@ -6,7 +6,7 @@ All endpoints return JSON and use the same authentication as the other external 
 
 One design rule to know up front:
 
-- **No delete.** The external API cannot delete manual accounts. Create and balance updates are supported; removing an account is a deliberate action reserved for the web UI.
+- **No delete.** The external API cannot delete manual accounts. You can create accounts and update their balance or type; removing an account is a deliberate action reserved for the web UI.
 
 ---
 
@@ -35,7 +35,8 @@ Authorization: Bearer bhq_YOUR_KEY_HERE
 | `401 Unauthorized` | Missing header, invalid key, or revoked key |
 | `403 Forbidden` | Write endpoint called with the read-only key (`This endpoint requires the full-access API key`) |
 | `404 Not Found` | No manual account with that id belonging to you |
-| `422 Unprocessable Entity` | Invalid body — missing `name` on create, missing `balance` on update |
+| `422 Unprocessable Entity` | Invalid body — such as a missing `name` on create |
+| `400 Bad Request` | Unknown `account_type`, or an update with neither `balance` nor `account_type` |
 
 ---
 
@@ -70,6 +71,7 @@ Returns active manual bank accounts by default. Pass `include_archived=true` to 
       "name": "Savings",
       "balance": 500.5,
       "is_emergency_savings": true,
+      "account_type": "savings",
       "created_at": "2026-10-21T08:00:00Z",
       "updated_at": "2026-10-21T09:00:00Z"
     },
@@ -78,6 +80,7 @@ Returns active manual bank accounts by default. Pass `include_archived=true` to 
       "name": "Stash",
       "balance": 0,
       "is_emergency_savings": false,
+      "account_type": "savings",
       "created_at": "2026-10-20T08:00:00Z",
       "updated_at": "2026-10-20T08:00:00Z"
     }
@@ -106,6 +109,7 @@ Requires the **full-access** key.
 | `name` | string | yes | Display name, e.g. `"Holiday Jar"` |
 | `balance` | number | no | Defaults to `0` |
 | `is_emergency_savings` | boolean | no | Defaults to `false` |
+| `account_type` | string | no | `transactional`, `savings` or `loan`. Left out, it stays `null` until the user sets it. Never work it out from the name |
 
 ```json
 {
@@ -116,7 +120,7 @@ Requires the **full-access** key.
 
 Returns the created account (same shape as a list item, including its new `id`).
 
-### Update an account's balance
+### Update an account's balance or type
 
 ```
 PATCH /api/external/manual-accounts/{account_id}
@@ -126,7 +130,8 @@ Requires the **full-access** key.
 
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
-| `balance` | number | yes | The new balance — replaces the stored value |
+| `balance` | number | one of the two | The new balance, which replaces the stored value |
+| `account_type` | string | one of the two | `transactional`, `savings` or `loan` |
 
 ```json
 {
@@ -138,7 +143,7 @@ Returns the updated account.
 
 Notes:
 
-- **Balance only.** The account's `name` and `is_emergency_savings` flag are not editable through this API — extra fields in the body are ignored. Manage those in the web UI.
+- **Balance and type only.** The account's `name` and `is_emergency_savings` flag are not editable through this API — extra fields in the body are ignored. Manage those in the web UI.
 - **Replace, not increment.** Send the full new balance; there is no delta/adjustment endpoint.
 
 ### Archive and unarchive
@@ -148,7 +153,7 @@ POST /api/external/manual-accounts/{account_id}/archive
 POST /api/external/manual-accounts/{account_id}/unarchive
 ```
 
-Requires the **full-access** key. Archive hides the account from default listings while keeping the row and any GoalSave funding history. A non-zero balance is rejected unless `force=true` or `zero_balance=true`.
+Requires the **full-access** key. Archive hides the account from default listings while keeping the row and its history. A non-zero balance is rejected unless `force=true` or `zero_balance=true`.
 
 ### No delete endpoint
 
@@ -158,6 +163,6 @@ There is deliberately no `DELETE /api/external/manual-accounts/{account_id}`. Ex
 
 ## Related
 
-- [External Budget & Transactions API](external-budget-transactions-api.md) — budget, transactions, classification, and refunds.
+- [External Budget & Transactions API](external-budget-transactions-api.md) — budget, transactions, classification, and covers.
 - [External Investments API](external-investments-api.md) — investment sleeve balances.
 - [External Investec API](external-investec-api.md) — live Investec reads and Telegram-approved movements.

@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
-from app import auth, database
+from app import auth, database, models
 from app.routers import external_budget
 
 
@@ -106,6 +106,7 @@ def test_batch_rejects_over_100():
 def test_batch_skips_non_object_updates():
     # A non-dict item must become a per-item error result, not a 500.
     db = MagicMock()
+    db.query.return_value.filter.return_value.first.return_value = models.BankTransaction(amount=10.0, transaction_type="DEBIT")
     client = _client(db)
     response = client.patch(
         "/api/external/transactions/categories",
@@ -183,21 +184,6 @@ class TestExternalTransactionLinks:
             client = _client(db)
             response = client.delete("/api/external/transaction-links/42")
         assert response.status_code == 204
-
-    def test_link_candidates_route_uses_service(self):
-        db = MagicMock()
-        txn = MagicMock(id=5, description="Woolworths", amount=-655.0, transaction_type="DEBIT",
-                        category="health_wellness", account_id=1, hidden=False, status="POSTED",
-                        transaction_category="CardPurchases", user_corrected=False,
-                        ai_category_confidence=0.8, transaction_date=None, investec_uuid="u5", account=None)
-        candidate = {"transaction": txn, "match_score": 0.85,
-                     "match_reasons": ["partial_amount", "within_14_days"], "debit_remaining": 655.0}
-        with patch("app.routers.external_budget.find_link_candidates", return_value=[candidate]):
-            client = _client(db)
-            response = client.get("/api/external/transactions/link-candidates", params={"credit_id": 9})
-        assert response.status_code == 200
-        body = response.json()
-        assert body["candidates"][0]["match_reasons"] == ["partial_amount", "within_14_days"]
 
 
 class TestExternalApplyRules:

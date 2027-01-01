@@ -38,6 +38,7 @@ def _account(id=1, name="Savings", balance=500.5, emergency=True,
     acct.name = name
     acct.balance = balance
     acct.is_emergency_savings = emergency
+    acct.account_type = "savings"
     acct.is_archived = False
     acct.archived_at = None
     acct.created_at = created
@@ -51,6 +52,7 @@ def _serialized(acct):
         "name": acct.name,
         "balance": acct.balance or 0,
         "is_emergency_savings": acct.is_emergency_savings or False,
+        "account_type": "savings",
         "is_archived": bool(getattr(acct, "is_archived", False)),
         "archived_at": acct.archived_at.isoformat() + "Z" if getattr(acct, "archived_at", None) else None,
         "created_at": acct.created_at.isoformat() + "Z",
@@ -175,12 +177,12 @@ def test_patch_ignores_name_and_emergency_flag():
     assert acct.balance == 5.0
 
 
-def test_patch_requires_balance():
+def test_patch_requires_a_change():
     db = MagicMock()
     client = _make_client(db, MagicMock(id=1))
     response = client.patch("/api/external/manual-accounts/1", json={})
 
-    assert response.status_code == 422
+    assert response.status_code == 400
 
 
 def test_patch_404_when_missing():

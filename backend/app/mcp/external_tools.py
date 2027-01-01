@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import inspect
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 import json
 
 from fastapi import HTTPException
 from fastapi import status as http_status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastmcp import FastMCP
 
 from app.database import SessionLocal
@@ -139,7 +140,24 @@ def invoke_external(operation: Callable[..., Any], **kwargs: Any) -> dict:
         if not body:
             return {}
         return json.loads(body)
+    if isinstance(result, Response):
+        return _file_payload(result)
     return result
+
+
+def _file_payload(response: Response) -> dict:
+    """A download, such as the PDF, as JSON."""
+    disposition = response.headers.get("content-disposition", "")
+    return {
+        "filename": disposition.partition('filename="')[2].rstrip('"') or None,
+        "content_type": response.media_type,
+        "content_base64": base64.b64encode(response.body).decode("ascii"),
+    }
+
+
+def _given(**fields: Any) -> dict[str, Any]:
+    """Only the fields the caller sent, so the rest stay unchanged."""
+    return {name: value for name, value in fields.items() if value is not None}
 
 
 def investments_summary(portfolio_id: int | None = None, slug: str | None = None) -> dict:
@@ -180,11 +198,6 @@ def budget_comparison(period: str | None = None) -> dict:
     return invoke_external(external_budget.get_external_budget_comparison, period=period)
 
 
-def transactions_link_candidates(credit_id: int) -> dict:
-    """Same payload as GET /api/external/transactions/link-candidates."""
-    return invoke_external(external_budget.get_external_link_candidates, credit_id=credit_id)
-
-
 def list_transactions(
     from_date: str | None = None,
     to_date: str | None = None,
@@ -194,12 +207,19 @@ def list_transactions(
     search: str | None = None,
     account_id: int | None = None,
     account_ids: list[int] | None = None,
-    include_transfers: bool = False,
+    include_transfers: bool | None = None,
     include_hidden: bool = False,
+    hidden_only: bool = False,
+    include_pending: bool = False,
+    waiting_for_cover: bool | None = None,
     limit: int = 100,
     offset: int = 0,
 ) -> dict:
-    """Same payload as GET /api/external/transactions."""
+    """Same payload as GET /api/external/transactions.
+
+    Leave include_transfers out to let BudgetHQ decide from the other filters.
+    waiting_for_cover=true lists only debits kept out of Spent until they are covered.
+    """
     return invoke_external(
         external_budget.get_external_transactions,
         from_date=from_date,
@@ -212,6 +232,9 @@ def list_transactions(
         account_ids=account_ids,
         include_transfers=include_transfers,
         include_hidden=include_hidden,
+        hidden_only=hidden_only,
+        include_pending=include_pending,
+        waiting_for_cover=waiting_for_cover,
         limit=limit,
         offset=offset,
     )
@@ -276,14 +299,79 @@ def post_transaction_link(
     return invoke_external(external_budget.post_external_transaction_link, body=body)
 
 
+def patch_transaction_link(
+    link_id: int,
+    amount: float | None = None,
+    debit_transaction_id: int | None = None,
+    credit_transaction_id: int | None = None,
+) -> dict:
+    """Same payload as PATCH /api/external/transaction-links/{link_id}.
+
+    Change a cover's amount, or move it to another debit or credit. Fields left out stay as they are.
+    """
+    body = ExternalLinkCreate(
+        amount=amount, debit_transaction_id=debit_transaction_id, credit_transaction_id=credit_transaction_id
+    )
+    return invoke_external(external_budget.patch_external_transaction_link, link_id=link_id, body=body)
+
+
+def patch_waiting_for_cover(transaction_id: int, waiting_for_cover: bool, note: str | None = None) -> dict:
+    """Same payload as PATCH /api/external/transactions/{transaction_id}/waiting-for-cover."""
+    body: dict[str, Any] = {"waiting_for_cover": waiting_for_cover}
+    if note is not None:
+        body["note"] = note
+    return invoke_external(
+        external_budget.patch_external_waiting_for_cover, transaction_id=transaction_id, body=body
+    )
+
+
+def patch_receiving_account(
+    transaction_id: int, account_id: int | None = None, not_my_account: bool = False, automatic: bool = False
+) -> dict:
+    """Same payload as PATCH /api/external/transactions/{transaction_id}/receiving-account.
+
+    Send exactly one: account_id (a BudgetHQ id from list_account_settings), not_my_account=true when
+    the money went to none of the user's accounts, or automatic=true to let BudgetHQ pair it again.
+    """
+    if [account_id is not None, not_my_account, automatic].count(True) != 1:
+        message = "Send exactly one of account_id, not_my_account=true or automatic=true"
+        return {"error": {"code": "bad_request", "message": message}}
+    return invoke_external(
+        external_budget.patch_external_receiving_account,
+        transaction_id=transaction_id,
+        body={"automatic": True} if automatic else {"account_id": account_id},
+    )
+
+
+def list_account_settings() -> dict:
+    """Same payload as GET /api/external/investec/account-settings.
+
+    account_type is null until the user sets it. Ask the user; never work it out from the name.
+    """
+    return invoke_external(external_investec.list_account_settings)
+
+
+def patch_account_settings(account_id: int, account_type: str) -> dict:
+    """Same payload as PATCH /api/external/investec/account-settings/{account_id}.
+
+    account_type is transactional, savings or loan. It changes current and future budget figures.
+    Set it only when the user says what the account is; never work it out from the name.
+    """
+    return invoke_external(
+        external_investec.update_account_settings, account_id=account_id, body={"account_type": account_type}
+    )
+
+
 def delete_transaction_link(link_id: int) -> dict:
     """Same payload as DELETE /api/external/transaction-links/{link_id}."""
     return invoke_external(external_budget.delete_external_transaction_link, link_id=link_id)
 
 
-def list_manual_accounts() -> dict:
+def list_manual_accounts(include_archived: bool = False) -> dict:
     """Same payload as GET /api/external/manual-accounts."""
-    return invoke_external(external_manual_accounts.list_external_manual_accounts)
+    return invoke_external(
+        external_manual_accounts.list_external_manual_accounts, include_archived=include_archived
+    )
 
 
 def get_manual_account(account_id: int) -> dict:
@@ -291,23 +379,29 @@ def get_manual_account(account_id: int) -> dict:
     return invoke_external(external_manual_accounts.get_external_manual_account, account_id=account_id)
 
 
-def post_manual_account(name: str, balance: float = 0, is_emergency_savings: bool = False) -> dict:
-    """Same payload as POST /api/external/manual-accounts."""
+def post_manual_account(
+    name: str, balance: float = 0, is_emergency_savings: bool = False, account_type: str | None = None
+) -> dict:
+    """Same payload as POST /api/external/manual-accounts.
+
+    Leave account_type out unless the user says whether it is transactional, savings or a loan.
+    """
     from app.routers.external_manual_accounts import ExternalManualAccountCreate
 
     data = ExternalManualAccountCreate(
         name=name,
         balance=balance,
         is_emergency_savings=is_emergency_savings,
+        account_type=account_type,
     )
     return invoke_external(external_manual_accounts.create_external_manual_account, data=data)
 
 
-def patch_manual_account(account_id: int, balance: float) -> dict:
+def patch_manual_account(account_id: int, balance: float | None = None, account_type: str | None = None) -> dict:
     """Same payload as PATCH /api/external/manual-accounts/{account_id}."""
     from app.routers.external_manual_accounts import ExternalManualAccountUpdate
 
-    data = ExternalManualAccountUpdate(balance=balance)
+    data = ExternalManualAccountUpdate(balance=balance, account_type=account_type)
     return invoke_external(external_manual_accounts.update_external_manual_account, account_id=account_id, data=data)
 
 
@@ -857,6 +951,236 @@ def rebalance_sheets_portfolio(portfolio: str, threshold: float = 5.0) -> dict:
     )
 
 
+def budget_safe_to_spend() -> dict:
+    """Same payload as GET /api/external/budget/safe-to-spend."""
+    return invoke_external(external_budget.get_external_safe_to_spend)
+
+
+def budget_period_pdf(year: int, month: int) -> dict:
+    """The PDF from GET /api/external/budget/period/{year}/{month}/pdf, as base64 with its filename.
+
+    year and month are the period's end month.
+    """
+    return invoke_external(external_budget.get_external_period_pdf, year=year, month=month)
+
+
+def patch_budget_period_dates(year: int, month: int, period_start_date: str, period_end_date: str) -> dict:
+    """Same payload as PATCH /api/external/budget/period/{year}/{month}/dates. Dates are YYYY-MM-DD."""
+    data = external_budget.ExternalPeriodDatesUpdate(
+        period_start_date=period_start_date, period_end_date=period_end_date
+    )
+    return invoke_external(external_budget.patch_external_period_dates, year=year, month=month, data=data)
+
+
+def delete_budget_period_dates(year: int, month: int) -> dict:
+    """Same payload as DELETE /api/external/budget/period/{year}/{month}/dates. Restores the normal dates."""
+    return invoke_external(external_budget.delete_external_period_dates, year=year, month=month)
+
+
+def patch_budget_line(
+    year: int,
+    month: int,
+    line_id: int,
+    name: str | None = None,
+    amount: float | None = None,
+    transaction_category: str | None = None,
+    allocation_tier: str | None = None,
+    excluded: bool | None = None,
+) -> dict:
+    """Same payload as PATCH /api/external/budget/period/{year}/{month}/lines/{line_id}.
+
+    allocation_tier is fixed or disposable. Fields left out stay as they are.
+    """
+    body = _given(
+        name=name,
+        amount=amount,
+        transaction_category=transaction_category,
+        allocation_tier=allocation_tier,
+        excluded=excluded,
+    )
+    return invoke_external(
+        external_budget.patch_external_budget_line, year=year, month=month, line_id=line_id, body=body
+    )
+
+
+def delete_duplicate_warning(transaction_id: int) -> dict:
+    """Same payload as DELETE /api/external/transactions/{transaction_id}/duplicate-warning.
+
+    Only when the user confirms it is a genuine transaction and not a second copy.
+    """
+    return invoke_external(external_budget.delete_external_duplicate_warning, transaction_id=transaction_id)
+
+
+def put_transaction_splits(transaction_id: int, splits: list[dict]) -> dict:
+    """Same payload as PUT /api/external/transactions/{transaction_id}/splits.
+
+    Replaces every split. Each needs an amount and a category. An empty list removes them.
+    """
+    return invoke_external(
+        external_budget.put_external_transaction_splits, transaction_id=transaction_id, body={"splits": splits}
+    )
+
+
+def patch_transaction_period(transaction_id: int, budget_period_override: str | None = None) -> dict:
+    """Same payload as PATCH /api/external/transactions/{transaction_id}/period.
+
+    Moves a transaction to another budget period (YYYY-MM). Leave it out to use the transaction's own date.
+    """
+    return invoke_external(
+        external_budget.patch_external_transaction_period,
+        transaction_id=transaction_id,
+        body={"budget_period_override": budget_period_override},
+    )
+
+
+def list_pending_annotations(include_dismissed: bool = False) -> dict:
+    """Same payload as GET /api/external/pending-transactions: BudgetHQ's own notes on pending charges."""
+    return invoke_external(
+        external_budget.get_external_pending_transactions, include_dismissed=include_dismissed
+    )
+
+
+def patch_pending_transaction(
+    pending_key: str,
+    category: str | None = None,
+    note: str | None = None,
+    waiting_for_cover: bool | None = None,
+    waiting_for_cover_note: str | None = None,
+) -> dict:
+    """Same payload as PATCH /api/external/pending-transactions/{pending_key}.
+
+    note is the general note. waiting_for_cover_note says who or what will cover the charge.
+    Fields left out stay as they are; send an empty string to clear a category or note.
+    """
+    body = _given(
+        category=category,
+        note=note,
+        waiting_for_cover=waiting_for_cover,
+        waiting_for_cover_note=waiting_for_cover_note,
+    )
+    return invoke_external(external_budget.patch_external_pending_transaction, pending_key=pending_key, body=body)
+
+
+def dismiss_pending_transaction(pending_key: str) -> dict:
+    """Same payload as POST /api/external/pending-transactions/{pending_key}/dismiss."""
+    return invoke_external(external_budget.dismiss_external_pending_transaction, pending_key=pending_key)
+
+
+def restore_pending_transaction(pending_key: str) -> dict:
+    """Same payload as POST /api/external/pending-transactions/{pending_key}/restore."""
+    return invoke_external(external_budget.restore_external_pending_transaction, pending_key=pending_key)
+
+
+def list_rules() -> dict:
+    """Same payload as GET /api/external/rules."""
+    return invoke_external(external_budget.list_external_rules)
+
+
+def post_rule(
+    pattern: str,
+    category: str,
+    priority: int = 0,
+    transaction_type: str | None = None,
+    account_id: int | None = None,
+    amount_min: float | None = None,
+    amount_max: float | None = None,
+) -> dict:
+    """Same payload as POST /api/external/rules."""
+    body = _given(
+        pattern=pattern,
+        category=category,
+        priority=priority,
+        transaction_type=transaction_type,
+        account_id=account_id,
+        amount_min=amount_min,
+        amount_max=amount_max,
+    )
+    return invoke_external(external_budget.create_external_rule, body=body)
+
+
+def patch_rule(
+    rule_id: int,
+    pattern: str | None = None,
+    category: str | None = None,
+    priority: int | None = None,
+    is_active: bool | None = None,
+    transaction_type: str | None = None,
+    account_id: int | None = None,
+    amount_min: float | None = None,
+    amount_max: float | None = None,
+    clear: list[Literal["transaction_type", "account_id", "amount_min", "amount_max"]] | None = None,
+) -> dict:
+    """Same payload as PATCH /api/external/rules/{rule_id}.
+
+    Fields left out stay as they are. Name a condition in clear to remove it from the rule.
+    """
+    body = _given(
+        pattern=pattern,
+        category=category,
+        priority=priority,
+        is_active=is_active,
+        transaction_type=transaction_type,
+        account_id=account_id,
+        amount_min=amount_min,
+        amount_max=amount_max,
+    )
+    body |= dict.fromkeys(clear or [])
+    return invoke_external(external_budget.patch_external_rule, rule_id=rule_id, body=body)
+
+
+def delete_rule(rule_id: int) -> dict:
+    """Same payload as DELETE /api/external/rules/{rule_id}."""
+    return invoke_external(external_budget.delete_external_rule, rule_id=rule_id)
+
+
+def archive_manual_account(account_id: int, force: bool = False, zero_balance: bool = False) -> dict:
+    """Same payload as POST /api/external/manual-accounts/{account_id}/archive.
+
+    An account with money in it needs zero_balance=true (sets it to 0) or force=true (keeps it).
+    """
+    return invoke_external(
+        external_manual_accounts.archive_external_manual_account,
+        account_id=account_id,
+        force=force,
+        zero_balance=zero_balance,
+    )
+
+
+def unarchive_manual_account(account_id: int) -> dict:
+    """Same payload as POST /api/external/manual-accounts/{account_id}/unarchive."""
+    return invoke_external(external_manual_accounts.unarchive_external_manual_account, account_id=account_id)
+
+
+def sync_investec(
+    account_ids: list[int] | None = None,
+    include_balances: bool = True,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    months: int | None = None,
+) -> dict:
+    """Same payload as POST /api/external/investec/sync. account_ids are BudgetHQ ids."""
+    body = external_investec.ExternalSyncRequest(
+        account_ids=account_ids, include_balances=include_balances, from_date=from_date, to_date=to_date, months=months
+    )
+    return invoke_external(external_investec.trigger_external_sync, body=body)
+
+
+def investec_sync_status() -> dict:
+    """Same payload as GET /api/external/investec/sync/status."""
+    return invoke_external(external_investec.external_sync_status)
+
+
+def reconcile_investec(account_id: int, from_date: str, to_date: str) -> dict:
+    """Same payload as GET /api/external/investec/reconcile. Writes nothing.
+
+    account_id is the BudgetHQ id from list_account_settings. Dates are YYYY-MM-DD.
+    accounts_without_type lists accounts whose type the user still has to set.
+    """
+    return invoke_external(
+        external_investec.reconcile_investec_account, account_id=account_id, from_date=from_date, to_date=to_date
+    )
+
+
 TOOL_ROUTE_HANDLERS: dict[str, Callable[..., Any]] = {
     "investments_summary": external.get_external_investments_summary,
     "investments_composition": external.get_external_investments_composition,
@@ -897,7 +1221,6 @@ TOOL_ROUTE_HANDLERS: dict[str, Callable[..., Any]] = {
     "categories": external_budget.get_external_categories,
     "budget_summary": external_budget.get_external_budget_summary,
     "budget_comparison": external_budget.get_external_budget_comparison,
-    "transactions_link_candidates": external_budget.get_external_link_candidates,
     "list_transactions": external_budget.get_external_transactions,
     "get_transaction": external_budget.get_external_transaction,
     "patch_transactions_categories": external_budget.patch_external_transaction_categories,
@@ -905,6 +1228,11 @@ TOOL_ROUTE_HANDLERS: dict[str, Callable[..., Any]] = {
     "patch_transaction_hidden": external_budget.patch_external_transaction_hidden,
     "post_apply_rules": external_budget.post_external_apply_rules,
     "post_transaction_link": external_budget.post_external_transaction_link,
+    "patch_transaction_link": external_budget.patch_external_transaction_link,
+    "patch_waiting_for_cover": external_budget.patch_external_waiting_for_cover,
+    "patch_receiving_account": external_budget.patch_external_receiving_account,
+    "list_account_settings": external_investec.list_account_settings,
+    "patch_account_settings": external_investec.update_account_settings,
     "delete_transaction_link": external_budget.delete_external_transaction_link,
     "list_manual_accounts": external_manual_accounts.list_external_manual_accounts,
     "get_manual_account": external_manual_accounts.get_external_manual_account,
@@ -923,6 +1251,27 @@ TOOL_ROUTE_HANDLERS: dict[str, Callable[..., Any]] = {
     "get_investec_movement": external_investec.get_movement,
     "create_investec_transfer": external_investec.create_transfer,
     "create_investec_payment": external_investec.create_payment,
+    "budget_safe_to_spend": external_budget.get_external_safe_to_spend,
+    "budget_period_pdf": external_budget.get_external_period_pdf,
+    "patch_budget_period_dates": external_budget.patch_external_period_dates,
+    "delete_budget_period_dates": external_budget.delete_external_period_dates,
+    "patch_budget_line": external_budget.patch_external_budget_line,
+    "delete_duplicate_warning": external_budget.delete_external_duplicate_warning,
+    "put_transaction_splits": external_budget.put_external_transaction_splits,
+    "patch_transaction_period": external_budget.patch_external_transaction_period,
+    "list_pending_annotations": external_budget.get_external_pending_transactions,
+    "patch_pending_transaction": external_budget.patch_external_pending_transaction,
+    "dismiss_pending_transaction": external_budget.dismiss_external_pending_transaction,
+    "restore_pending_transaction": external_budget.restore_external_pending_transaction,
+    "list_rules": external_budget.list_external_rules,
+    "post_rule": external_budget.create_external_rule,
+    "patch_rule": external_budget.patch_external_rule,
+    "delete_rule": external_budget.delete_external_rule,
+    "archive_manual_account": external_manual_accounts.archive_external_manual_account,
+    "unarchive_manual_account": external_manual_accounts.unarchive_external_manual_account,
+    "sync_investec": external_investec.trigger_external_sync,
+    "investec_sync_status": external_investec.external_sync_status,
+    "reconcile_investec": external_investec.reconcile_investec_account,
 }
 
 
@@ -951,9 +1300,9 @@ def register_external_tools(mcp: FastMCP) -> None:
         categories,
         budget_summary,
         budget_comparison,
-        transactions_link_candidates,
         list_transactions,
         get_transaction,
+        list_account_settings,
         list_manual_accounts,
         get_manual_account,
         list_investec_accounts,
@@ -967,12 +1316,37 @@ def register_external_tools(mcp: FastMCP) -> None:
         list_investec_beneficiaries,
         list_investec_beneficiary_categories,
         get_investec_movement,
+        budget_safe_to_spend,
+        budget_period_pdf,
+        list_pending_annotations,
+        list_rules,
+        investec_sync_status,
+        reconcile_investec,
     ]
     for tool in read_tools:
         mcp.tool(annotations=READ_ONLY)(tool)
 
+    mcp.tool(annotations=PATCH)(patch_budget_period_dates)
+    mcp.tool(annotations=DELETE)(delete_budget_period_dates)
+    mcp.tool(annotations=PATCH)(patch_budget_line)
+    mcp.tool(annotations=PATCH)(delete_duplicate_warning)
+    mcp.tool(annotations=DELETE)(put_transaction_splits)
+    mcp.tool(annotations=PATCH)(patch_transaction_period)
+    mcp.tool(annotations=PATCH)(patch_pending_transaction)
+    mcp.tool(annotations=PATCH)(dismiss_pending_transaction)
+    mcp.tool(annotations=PATCH)(restore_pending_transaction)
+    mcp.tool(annotations=WRITE)(post_rule)
+    mcp.tool(annotations=PATCH)(patch_rule)
+    mcp.tool(annotations=DELETE)(delete_rule)
+    mcp.tool(annotations=PATCH)(archive_manual_account)
+    mcp.tool(annotations=PATCH)(unarchive_manual_account)
+    mcp.tool(annotations=WRITE)(sync_investec)
     mcp.tool(annotations=PATCH)(patch_transactions_categories)
     mcp.tool(annotations=PATCH)(patch_transaction_category)
+    mcp.tool(annotations=PATCH)(patch_transaction_link)
+    mcp.tool(annotations=PATCH)(patch_waiting_for_cover)
+    mcp.tool(annotations=PATCH)(patch_receiving_account)
+    mcp.tool(annotations=PATCH)(patch_account_settings)
     mcp.tool(annotations=PATCH)(patch_transaction_hidden)
     mcp.tool(annotations=PATCH)(patch_manual_account)
     mcp.tool(annotations=PATCH)(patch_sheets_portfolio)

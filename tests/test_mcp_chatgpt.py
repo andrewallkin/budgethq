@@ -1,4 +1,7 @@
 import asyncio
+import base64
+import contextlib
+import inspect
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -13,6 +16,7 @@ from pydantic import AnyUrl
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
+from app.mcp import external_tools
 from app.mcp.auth import McpAuthError
 from app.mcp.external_tools import (
     TOOL_ROUTE_HANDLERS,
@@ -24,6 +28,9 @@ from app.mcp.external_tools import (
 )
 from app.mcp.oauth_provider import SCOPE, OwnerOAuthProvider
 from app.mcp.oauth_store import MemoryOAuthRepository
+from app.routers import external, external_budget, external_investec, external_investments, external_manual_accounts
+
+from .money_db import MoneyDb
 
 AUTHORIZE = {
     "client_id": "chatgpt",
@@ -180,79 +187,90 @@ def test_mcp_server_fastmcp_name_and_multiauth() -> None:
     assert isinstance(server.mcp.auth.server, OwnerOAuthProvider)
 
 
-def test_every_tool_maps_to_a_route_handler() -> None:
+EXTERNAL_MODULES = (external, external_budget, external_investec, external_investments, external_manual_accounts)
+
+
+def test_every_external_route_has_a_tool() -> None:
+    """Add a tool in the same change as a route. Only the markdown docs pages have none."""
+    routes = {
+        route.endpoint
+        for module in EXTERNAL_MODULES
+        for route in module.router.routes
+        if not route.path.endswith("/docs")
+    }
+    missing = routes - set(TOOL_ROUTE_HANDLERS.values())
+    assert sorted(route.__name__ for route in missing) == []
+    assert set(TOOL_ROUTE_HANDLERS.values()) <= routes
+
+
+def test_every_tool_is_registered() -> None:
     from fastmcp import FastMCP
 
-    expected = {
-        "investments_summary",
-        "investments_composition",
-        "categories",
-        "budget_summary",
-        "budget_comparison",
-        "transactions_link_candidates",
-        "list_transactions",
-        "get_transaction",
-        "patch_transactions_categories",
-        "patch_transaction_category",
-        "patch_transaction_hidden",
-        "post_apply_rules",
-        "post_transaction_link",
-        "delete_transaction_link",
-        "list_manual_accounts",
-        "get_manual_account",
-        "post_manual_account",
-        "patch_manual_account",
-        "list_investec_accounts",
-        "get_investec_account_balance",
-        "list_investec_transactions",
-        "list_investec_pending_transactions",
-        "list_investec_profiles",
-        "list_investec_profile_accounts",
-        "get_investec_authorisation_setup",
-        "list_investec_profile_beneficiaries",
-        "list_investec_beneficiaries",
-        "list_investec_beneficiary_categories",
-        "get_investec_movement",
-        "create_investec_transfer",
-        "create_investec_payment",
-        "list_sheets_portfolios",
-        "get_sheets_portfolio",
-        "create_sheets_portfolio",
-        "patch_sheets_portfolio",
-        "delete_sheets_portfolio",
-        "investments_fx_rates",
-        "list_sheets_holdings",
-        "create_sheets_holding",
-        "update_sheets_holding",
-        "delete_sheets_holding",
-        "update_sheets_cost_basis",
-        "list_sheets_transactions",
-        "create_sheets_transaction",
-        "delete_sheets_transaction",
-        "get_sheets_cash",
-        "list_sheets_cash_movements",
-        "fund_sheets_cash",
-        "withdraw_sheets_cash",
-        "adjust_sheets_cash",
-        "delete_sheets_cash_movement",
-        "sync_sheets_prices",
-        "sheets_price_last_sync",
-        "get_sheets_prices",
-        "add_sheets_ticker",
-        "get_sheets_tfsa_contributions",
-        "save_sheets_tfsa_contributions",
-        "get_sheets_history",
-        "get_sheets_attribution",
-        "get_sheets_growth_breakdown",
-        "get_sheets_daily_summary",
-        "get_sheets_monthly_summary",
-        "get_sheets_holding_price_history",
-        "get_sheets_performance",
-        "rebalance_sheets_portfolio",
-    }
-    assert set(TOOL_ROUTE_HANDLERS) == expected
     mcp = FastMCP("test")
     register_external_tools(mcp)
+    assert {tool.name for tool in asyncio.run(mcp.list_tools())} == set(TOOL_ROUTE_HANDLERS)
+
+
+# Options a tool leaves out on purpose.
+NOT_IN_TOOLS = {
+    "query",  # the raw query string passed through to Investec
+    "created_from_correction",
+}
+
+
+@pytest.mark.parametrize("name", sorted(TOOL_ROUTE_HANDLERS))
+def test_tools_offer_every_query_option_of_their_route(name) -> None:
+    def options(function):
+        return set(inspect.signature(function).parameters)
+
+    bodies = {"db", "current_user", "body", "data", "request", "payload", "update"}
+    assert options(TOOL_ROUTE_HANDLERS[name]) - bodies - NOT_IN_TOOLS <= options(getattr(external_tools, name))
+
+
+@pytest.fixture
+def owner(monkeypatch):
+    """The tools run as this user, against the test database."""
+    money = MoneyDb()
+    monkeypatch.setattr(external_tools, "require_mcp_user", lambda: money.user)
+    monkeypatch.setattr(external_tools, "SessionLocal", lambda: contextlib.nullcontext(money.db))
+    return money
+
+
+def test_cover_tools_can_move_a_cover_and_find_waiting_debits(owner) -> None:
+    first, second = owner.debit(50, "gifts"), owner.debit(60, "gifts")
+    credit = owner.credit(50, "reimbursements")
+    link = external_tools.post_transaction_link(first.id, credit.id)
+    moved = external_tools.patch_transaction_link(link["link_id"], debit_transaction_id=second.id)
+    assert (moved["debit_transaction_id"], moved["amount"]) == (second.id, 50)
+    external_tools.patch_waiting_for_cover(first.id, True, "Keean")
+    waiting = external_tools.list_transactions(waiting_for_cover=True)["transactions"]
+    assert [row["id"] for row in waiting] == [first.id]
+
+
+def test_receiving_account_tool_needs_one_clear_choice(owner) -> None:
+    debit = owner.debit(50, None)
+    assert external_tools.patch_receiving_account(debit.id)["error"]["code"] == "bad_request"
+    assert external_tools.patch_receiving_account(debit.id, owner.loan.id, automatic=True)["error"]
+    external_tools.patch_receiving_account(debit.id, owner.loan.id)
+    assert (debit.receiving_account_id, debit.category) == (owner.loan.id, "loan_repayment")
+    external_tools.patch_receiving_account(debit.id, not_my_account=True)
+    assert (debit.receiving_account_id, debit.receiving_account_source) == (None, "user")
+    external_tools.patch_receiving_account(debit.id, automatic=True)
+    assert debit.receiving_account_source is None
+
+
+def test_pdf_tool_returns_the_file(owner) -> None:
+    result = external_tools.budget_period_pdf(2027, 1)
+    assert (result["filename"], result["content_type"]) == ("budgethq-2027-01.pdf", "application/pdf")
+    assert base64.b64decode(result["content_base64"]).startswith(b"%PDF")
+
+
+def test_rule_tool_changes_only_what_it_is_given(owner) -> None:
+    rule = external_tools.post_rule("spar", "groceries", account_id=owner.daily.id, amount_min=5)
+    changed = external_tools.patch_rule(rule["id"], is_active=False, clear=["account_id"])
+    assert (changed["is_active"], changed["account_id"], changed["amount_min"]) == (False, None, 5)
+    assert external_tools.list_rules()["rules"][0]["pattern"] == "spar"
+    assert external_tools.delete_rule(rule["id"])["deleted"] is True
 
 
 def test_mcp_oauth_models_use_expected_tables() -> None:

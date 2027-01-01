@@ -1,0 +1,880 @@
+{
+ "about": "Expected figures come from the page's own buildBudgetAnalysis before issue #126 removed it.",
+ "lines": [
+  {
+   "name": "needs0",
+   "amount": 3791.98,
+   "transaction_category": "health_wellness",
+   "excluded": false,
+   "allocation_tier": "fixed",
+   "position": 0,
+   "type": "needs"
+  },
+  {
+   "name": "needs1",
+   "amount": 3286.88,
+   "transaction_category": "household_home",
+   "excluded": false,
+   "allocation_tier": "fixed",
+   "position": 1,
+   "type": "needs"
+  },
+  {
+   "name": "needs2",
+   "amount": 3639.72,
+   "transaction_category": "shopping_clothing",
+   "excluded": true,
+   "allocation_tier": "disposable",
+   "position": 2,
+   "type": "needs"
+  },
+  {
+   "name": "wants0",
+   "amount": 288.72,
+   "transaction_category": "household_home",
+   "excluded": false,
+   "allocation_tier": "fixed",
+   "position": 0,
+   "type": "wants"
+  },
+  {
+   "name": "wants1",
+   "amount": 3309.14,
+   "transaction_category": "household_home",
+   "excluded": false,
+   "allocation_tier": "fixed",
+   "position": 1,
+   "type": "wants"
+  },
+  {
+   "name": "wants2",
+   "amount": 2312.64,
+   "transaction_category": "health_wellness",
+   "excluded": true,
+   "allocation_tier": "fixed",
+   "position": 2,
+   "type": "wants"
+  },
+  {
+   "name": "wants3",
+   "amount": 195.86,
+   "transaction_category": "irregular",
+   "excluded": true,
+   "allocation_tier": "disposable",
+   "position": 3,
+   "type": "wants"
+  },
+  {
+   "name": "savings0",
+   "amount": 2167.34,
+   "transaction_category": "transport",
+   "excluded": false,
+   "allocation_tier": "fixed",
+   "position": 0,
+   "type": "savings"
+  },
+  {
+   "name": "savings1",
+   "amount": 421.19,
+   "transaction_category": "transport",
+   "excluded": false,
+   "allocation_tier": "disposable",
+   "position": 1,
+   "type": "savings"
+  }
+ ],
+ "transactions": [
+  {
+   "id": 1,
+   "account_id": 3,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 183.51,
+   "transaction_date": "2026-10-19T00:00:00",
+   "category": "dining_takeaways",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 18,
+   "account_id": 3,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 488.51,
+   "transaction_date": "2026-10-18T00:00:00",
+   "category": "transfers",
+   "hidden": false,
+   "funded_by_investec_account_id": 2,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 58,
+   "account_id": 3,
+   "transaction_type": "CREDIT",
+   "status": "POSTED",
+   "amount": 2797.85,
+   "transaction_date": "2026-10-18T00:00:00",
+   "category": "refund",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 30,
+   "account_id": 3,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 1752.13,
+   "transaction_date": "2026-10-17T00:00:00",
+   "category": null,
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 16,
+   "account_id": 3,
+   "transaction_type": "CREDIT",
+   "status": "POSTED",
+   "amount": 760.51,
+   "transaction_date": "2026-10-15T00:00:00",
+   "category": "reimbursements",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 21,
+   "account_id": 2,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 2194.36,
+   "transaction_date": "2026-10-15T00:00:00",
+   "category": "transfers",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 31,
+   "account_id": 1,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 1827.62,
+   "transaction_date": "2026-10-15T00:00:00",
+   "category": null,
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 5,
+   "account_id": 3,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 1053.78,
+   "transaction_date": "2026-10-14T00:00:00",
+   "category": "savings",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 38,
+   "account_id": 1,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 2120.44,
+   "transaction_date": "2026-10-11T00:00:00",
+   "category": "bills",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 13,
+   "account_id": 3,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 2394.63,
+   "transaction_date": "2026-10-10T00:00:00",
+   "category": null,
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 20,
+   "account_id": 3,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 2435.48,
+   "transaction_date": "2026-10-10T00:00:00",
+   "category": "bills",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 10,
+   "account_id": 2,
+   "transaction_type": "CREDIT",
+   "status": "POSTED",
+   "amount": 2120.66,
+   "transaction_date": "2026-10-09T00:00:00",
+   "category": "salary",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 15,
+   "account_id": 1,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 1702.52,
+   "transaction_date": "2026-10-08T00:00:00",
+   "category": "shopping_clothing",
+   "hidden": false,
+   "funded_by_investec_account_id": 2,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 35,
+   "account_id": 2,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 415.72,
+   "transaction_date": "2026-10-05T00:00:00",
+   "category": "health_wellness",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 6,
+   "account_id": 3,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 1994.14,
+   "transaction_date": "2026-10-04T00:00:00",
+   "category": "transfers",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 50,
+   "account_id": 1,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 1997.36,
+   "transaction_date": "2026-10-03T00:00:00",
+   "category": "household_home",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 41,
+   "account_id": 2,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 2268.55,
+   "transaction_date": "2026-10-01T00:00:00",
+   "category": "entertainment",
+   "hidden": false,
+   "funded_by_investec_account_id": 2,
+   "funded_amount": 756.18,
+   "budget_period_override": null
+  },
+  {
+   "id": 49,
+   "account_id": 1,
+   "transaction_type": "CREDIT",
+   "status": "POSTED",
+   "amount": 2511.78,
+   "transaction_date": "2026-10-01T00:00:00",
+   "category": "transfers",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 51,
+   "account_id": 2,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 560.13,
+   "transaction_date": "2026-10-01T00:00:00",
+   "category": "household_home",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 2,
+   "account_id": 2,
+   "transaction_type": "CREDIT",
+   "status": "POSTED",
+   "amount": 1087.94,
+   "transaction_date": "2026-09-30T00:00:00",
+   "category": "salary",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 8,
+   "account_id": 2,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 181.57,
+   "transaction_date": "2026-09-30T00:00:00",
+   "category": "shopping_clothing",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 34,
+   "account_id": 2,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 1526.93,
+   "transaction_date": "2026-09-30T00:00:00",
+   "category": "subscriptions",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 57,
+   "account_id": 2,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 1677.79,
+   "transaction_date": "2026-09-30T00:00:00",
+   "category": "donations",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 28,
+   "account_id": 2,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 2959.72,
+   "transaction_date": "2026-09-28T00:00:00",
+   "category": "travel_accommodation",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 59,
+   "account_id": 1,
+   "transaction_type": "CREDIT",
+   "status": "POSTED",
+   "amount": 2539.17,
+   "transaction_date": "2026-09-28T00:00:00",
+   "category": "transfers",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 46,
+   "account_id": 1,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 50.96,
+   "transaction_date": "2026-09-27T00:00:00",
+   "category": "subscriptions",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 24,
+   "account_id": 2,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 2348.0,
+   "transaction_date": "2026-09-26T00:00:00",
+   "category": "shopping_clothing",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 45,
+   "account_id": 3,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 2279.7,
+   "transaction_date": "2026-09-26T00:00:00",
+   "category": "transport",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 52,
+   "account_id": 1,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 2897.17,
+   "transaction_date": "2026-09-26T00:00:00",
+   "category": "bills",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 19,
+   "account_id": 3,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 2537.12,
+   "transaction_date": "2026-09-25T00:00:00",
+   "category": "dining_takeaways",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 44,
+   "account_id": 1,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 1583.11,
+   "transaction_date": "2026-09-25T00:00:00",
+   "category": "travel_accommodation",
+   "hidden": false,
+   "funded_by_investec_account_id": 2,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 26,
+   "account_id": 1,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 1774.48,
+   "transaction_date": "2026-09-24T00:00:00",
+   "category": "groceries",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 36,
+   "account_id": 1,
+   "transaction_type": "CREDIT",
+   "status": "POSTED",
+   "amount": 2010.07,
+   "transaction_date": "2026-09-24T00:00:00",
+   "category": "refund",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 29,
+   "account_id": 3,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 981.34,
+   "transaction_date": "2026-09-23T00:00:00",
+   "category": "bills",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 14,
+   "account_id": 1,
+   "transaction_type": "CREDIT",
+   "status": "POSTED",
+   "amount": 206.71,
+   "transaction_date": "2026-09-22T00:00:00",
+   "category": "refund",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 43,
+   "account_id": 1,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 1826.49,
+   "transaction_date": "2026-09-22T00:00:00",
+   "category": "subscriptions",
+   "hidden": false,
+   "funded_by_investec_account_id": 2,
+   "funded_amount": 608.83,
+   "budget_period_override": null
+  },
+  {
+   "id": 17,
+   "account_id": 2,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 1443.78,
+   "transaction_date": "2026-09-21T00:00:00",
+   "category": "transfers",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 22,
+   "account_id": 3,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 2964.17,
+   "transaction_date": "2026-09-21T00:00:00",
+   "category": null,
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 32,
+   "account_id": 3,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 1557.45,
+   "transaction_date": "2026-09-21T00:00:00",
+   "category": "savings",
+   "hidden": false,
+   "funded_by_investec_account_id": 2,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 37,
+   "account_id": 2,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 2649.08,
+   "transaction_date": "2026-09-21T00:00:00",
+   "category": "travel_accommodation",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 40,
+   "account_id": 1,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 2955.32,
+   "transaction_date": "2026-09-21T00:00:00",
+   "category": "dining_takeaways",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 25,
+   "account_id": 3,
+   "transaction_type": "DEBIT",
+   "status": "POSTED",
+   "amount": 1190.54,
+   "transaction_date": "2026-09-20T00:00:00",
+   "category": "dining_takeaways",
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": null
+  },
+  {
+   "id": 27,
+   "account_id": 2,
+   "transaction_type": "CREDIT",
+   "status": "POSTED",
+   "amount": 471.96,
+   "transaction_date": "2026-09-15T00:00:00",
+   "category": null,
+   "hidden": false,
+   "funded_by_investec_account_id": null,
+   "funded_amount": null,
+   "budget_period_override": "2026-10"
+  }
+ ],
+ "links": [
+  {
+   "id": 5,
+   "debit": 1,
+   "credit": 36,
+   "amount": 183.51
+  },
+  {
+   "id": 8,
+   "debit": 25,
+   "credit": 58,
+   "amount": 595.27
+  },
+  {
+   "id": 15,
+   "debit": 31,
+   "credit": 9,
+   "amount": 337.58
+  },
+  {
+   "id": 9,
+   "debit": 38,
+   "credit": 36,
+   "amount": 913.28
+  },
+  {
+   "id": 12,
+   "debit": 38,
+   "credit": 7,
+   "amount": 290.11
+  },
+  {
+   "id": 14,
+   "debit": 20,
+   "credit": 7,
+   "amount": 290.11
+  },
+  {
+   "id": 1,
+   "debit": 53,
+   "credit": 10,
+   "amount": 1510.78
+  },
+  {
+   "id": 7,
+   "debit": 56,
+   "credit": 10,
+   "amount": 304.94
+  },
+  {
+   "id": 2,
+   "debit": 50,
+   "credit": 9,
+   "amount": 675.16
+  },
+  {
+   "id": 3,
+   "debit": 23,
+   "credit": 49,
+   "amount": 937.04
+  },
+  {
+   "id": 4,
+   "debit": 51,
+   "credit": 48,
+   "amount": 560.13
+  },
+  {
+   "id": 13,
+   "debit": 24,
+   "credit": 27,
+   "amount": 471.96
+  },
+  {
+   "id": 11,
+   "debit": 26,
+   "credit": 7,
+   "amount": 580.23
+  },
+  {
+   "id": 6,
+   "debit": 40,
+   "credit": 14,
+   "amount": 206.71
+  }
+ ],
+ "splits": [
+  {
+   "transaction_id": 21,
+   "amount": 877.74,
+   "category": "irregular",
+   "funded_by_investec_account_id": null
+  },
+  {
+   "transaction_id": 21,
+   "amount": 1316.62,
+   "category": "entertainment",
+   "funded_by_investec_account_id": null
+  },
+  {
+   "transaction_id": 31,
+   "amount": 731.05,
+   "category": "dining_takeaways",
+   "funded_by_investec_account_id": null
+  },
+  {
+   "transaction_id": 31,
+   "amount": 1096.57,
+   "category": "health_wellness",
+   "funded_by_investec_account_id": null
+  },
+  {
+   "transaction_id": 57,
+   "amount": 671.12,
+   "category": "bills",
+   "funded_by_investec_account_id": null
+  },
+  {
+   "transaction_id": 57,
+   "amount": 1006.67,
+   "category": "health_wellness",
+   "funded_by_investec_account_id": null
+  },
+  {
+   "transaction_id": 40,
+   "amount": 1182.13,
+   "category": "irregular",
+   "funded_by_investec_account_id": null
+  },
+  {
+   "transaction_id": 40,
+   "amount": 1773.19,
+   "category": "shopping_clothing",
+   "funded_by_investec_account_id": null
+  }
+ ],
+ "expected": {
+  "budgeted": 13265.25,
+  "available": 19977.43,
+  "total_spent": 52235.939999999995,
+  "remaining": -32258.509999999995,
+  "spent_in_budget": 6120.86,
+  "goal_save_funded": 4650.639999999999,
+  "fixed_budgeted": 12844.06,
+  "fixed_spent": 5749.920956218394,
+  "disposable_budgeted": 421.19,
+  "disposable_spent": 370.93904378160573,
+  "net_by_category": {
+   "groceries": 0,
+   "household_home": 1322.1999999999998,
+   "dining_takeaways": 0,
+   "shopping_clothing": 0,
+   "travel_accommodation": 0,
+   "entertainment": 0,
+   "health_wellness": 2518.96,
+   "bills": 0,
+   "subscriptions": 0,
+   "transport": 2279.7,
+   "savings": 0,
+   "loan_repayment": 0,
+   "donations": 0,
+   "irregular": 0
+  },
+  "gross_by_category": {
+   "uncategorized": 7110.93,
+   "groceries": 1774.48,
+   "household_home": 2557.49,
+   "dining_takeaways": 4642.219999999999,
+   "shopping_clothing": 6005.280000000001,
+   "travel_accommodation": 7191.91,
+   "entertainment": 3585.17,
+   "health_wellness": 2518.96,
+   "bills": 9105.55,
+   "subscriptions": 3404.38,
+   "transport": 2279.7,
+   "savings": 0,
+   "loan_repayment": 0,
+   "donations": 0,
+   "irregular": 2059.87
+  },
+  "budget_by_category": {
+   "uncategorized": 0,
+   "groceries": 0,
+   "household_home": 6884.74,
+   "dining_takeaways": 0,
+   "shopping_clothing": 0,
+   "travel_accommodation": 0,
+   "entertainment": 0,
+   "health_wellness": 3791.98,
+   "bills": 0,
+   "subscriptions": 0,
+   "transport": 2588.53,
+   "savings": 0,
+   "loan_repayment": 0,
+   "donations": 0,
+   "irregular": 0
+  },
+  "credits": [
+   {
+    "id": 58,
+    "status": "partial",
+    "still_open": 2202.58
+   },
+   {
+    "id": 16,
+    "status": "unlinked",
+    "still_open": 760.51
+   },
+   {
+    "id": 49,
+    "status": "partial",
+    "still_open": 1574.7400000000002
+   },
+   {
+    "id": 36,
+    "status": "partial",
+    "still_open": 913.28
+   },
+   {
+    "id": 14,
+    "status": "full",
+    "still_open": 0
+   }
+  ]
+ },
+ "outside_period": [
+  7,
+  9,
+  23,
+  48,
+  53,
+  56
+ ]
+}

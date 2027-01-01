@@ -16,6 +16,7 @@ from .investec_transaction_identity import (
     resolve_insert_uuid,
 )
 from .transaction_categories import is_valid_category
+from .transaction_mutations import clean_waiting_note, reject_funding_fields
 from .utils import get_sast_now
 
 PENDING_STATUSES = {"pending", "applied", "dismissed", "expired"}
@@ -25,10 +26,9 @@ def pending_key_for(assigned: dict) -> str:
     return assigned["investec_uuid"]
 
 
-def _copy_funding(target, annotation) -> None:
-    target.funded_by_manual_account_id = annotation.funded_by_manual_account_id
-    target.funded_by_investec_account_id = getattr(annotation, "funded_by_investec_account_id", None)
-    target.funded_amount = annotation.funded_amount
+def _copy_waiting(target, annotation) -> None:
+    target.waiting_for_cover = bool(annotation.waiting_for_cover)
+    target.waiting_for_cover_note = annotation.waiting_for_cover_note
 
 
 def _refresh_pending_row(existing, api_txn, annotation, now) -> None:
@@ -46,7 +46,7 @@ def _refresh_pending_row(existing, api_txn, annotation, now) -> None:
         existing.category = annotation.category
         existing.category_source = "pending"
         existing.user_corrected = True
-    _copy_funding(existing, annotation)
+    _copy_waiting(existing, annotation)
     existing.note = annotation.note
 
 
@@ -170,9 +170,8 @@ def upsert_pending_rows(db: Session, user, account, api_transactions) -> int:
                 category=annotation.category,
                 category_source="pending" if annotation.category else None,
                 user_corrected=bool(annotation.category),
-                funded_by_manual_account_id=annotation.funded_by_manual_account_id,
-                funded_by_investec_account_id=getattr(annotation, "funded_by_investec_account_id", None),
-                funded_amount=annotation.funded_amount,
+                waiting_for_cover=bool(annotation.waiting_for_cover),
+                waiting_for_cover_note=annotation.waiting_for_cover_note,
                 note=annotation.note,
                 synced_at=now,
             )
@@ -204,10 +203,8 @@ def apply_pending_annotations_to_posted(db: Session, user, account, posted_txn: 
         posted_txn.user_corrected = True
         posted_txn.category_source = "pending"
         posted_txn.applied_rule_id = None
-    if annotation.funded_by_manual_account_id or getattr(annotation, "funded_by_investec_account_id", None):
-        posted_txn.funded_by_manual_account_id = annotation.funded_by_manual_account_id
-        posted_txn.funded_by_investec_account_id = getattr(annotation, "funded_by_investec_account_id", None)
-        posted_txn.funded_amount = annotation.funded_amount
+    if annotation.waiting_for_cover:
+        _copy_waiting(posted_txn, annotation)
     if annotation.note:
         posted_txn.note = annotation.note
     annotation.status = "applied"
@@ -233,73 +230,20 @@ def list_pending_annotations(db: Session, user_id: int, include_dismissed: bool 
     return rows
 
 
-def _apply_pending_funding(db, user_id: int, annotation, payload: dict) -> None:
-    has_manual = "funded_by_manual_account_id" in payload
-    has_investec = "funded_by_investec_account_id" in payload
-    if not has_manual and not has_investec:
-        return
-    manual_id = payload.get("funded_by_manual_account_id") if has_manual else annotation.funded_by_manual_account_id
-    investec_id = (
-        payload.get("funded_by_investec_account_id")
-        if has_investec
-        else getattr(annotation, "funded_by_investec_account_id", None)
-    )
-    if has_manual and has_investec and payload.get("funded_by_manual_account_id") and payload.get("funded_by_investec_account_id"):
-        raise HTTPException(
-            status_code=400,
-            detail="Pass either funded_by_manual_account_id or funded_by_investec_account_id, not both",
-        )
-    if has_manual and manual_id:
-        investec_id = None
-    if has_investec and investec_id:
-        manual_id = None
-    if manual_id and investec_id:
-        raise HTTPException(
-            status_code=400,
-            detail="Pass either funded_by_manual_account_id or funded_by_investec_account_id, not both",
-        )
-    if manual_id:
-        account = (
-            db.query(models.ManualBankAccount)
-            .filter(
-                models.ManualBankAccount.id == manual_id,
-                models.ManualBankAccount.user_id == user_id,
-            )
-            .first()
-        )
-        if not account:
-            raise HTTPException(status_code=404, detail="Manual account not found")
-        if getattr(account, "is_archived", False):
-            raise HTTPException(status_code=400, detail="Archived manual accounts cannot fund transactions")
-    if investec_id:
-        account = (
-            db.query(models.InvestecAccount)
-            .filter(
-                models.InvestecAccount.id == investec_id,
-                models.InvestecAccount.user_id == user_id,
-            )
-            .first()
-        )
-        if not account:
-            raise HTTPException(status_code=404, detail="Investec account not found")
-        if getattr(account, "is_primary", False):
-            raise HTTPException(status_code=400, detail="The primary spending account cannot fund transactions")
-    annotation.funded_by_manual_account_id = manual_id or None
-    annotation.funded_by_investec_account_id = investec_id or None
-    if not annotation.funded_by_manual_account_id and not annotation.funded_by_investec_account_id:
-        annotation.funded_amount = None
-
-
 def update_pending_annotation(db: Session, user_id: int, pending_key: str, payload: dict) -> dict:
+    reject_funding_fields(payload)
     annotation = _get_annotation(db, user_id, pending_key)
     if "category" in payload:
         category = payload.get("category")
         if category and not is_valid_category(category):
             raise HTTPException(status_code=400, detail="Invalid category")
         annotation.category = category or None
-    _apply_pending_funding(db, user_id, annotation, payload)
-    if "funded_amount" in payload:
-        annotation.funded_amount = payload.get("funded_amount")
+    if "waiting_for_cover" in payload:
+        if not isinstance(payload["waiting_for_cover"], bool):
+            raise HTTPException(status_code=400, detail="waiting_for_cover must be true or false")
+        annotation.waiting_for_cover = payload["waiting_for_cover"]
+    if "waiting_for_cover_note" in payload:
+        annotation.waiting_for_cover_note = clean_waiting_note(payload["waiting_for_cover_note"])
     if "note" in payload:
         annotation.note = payload.get("note")
     pending_row = (
@@ -311,7 +255,7 @@ def update_pending_annotation(db: Session, user_id: int, pending_key: str, paylo
         pending_row.category = annotation.category
         pending_row.category_source = "pending" if annotation.category else pending_row.category_source
         pending_row.user_corrected = bool(annotation.category)
-        _copy_funding(pending_row, annotation)
+        _copy_waiting(pending_row, annotation)
         pending_row.note = annotation.note
     db.commit()
     return _serialize_annotation(annotation, pending_row)
@@ -420,14 +364,14 @@ def _serialize_annotation(annotation, pending_row) -> dict:
         "pending_key": annotation.pending_key,
         "account_id": annotation.account_id,
         "category": annotation.category,
-        "funded_by_manual_account_id": annotation.funded_by_manual_account_id,
-        "funded_by_investec_account_id": getattr(annotation, "funded_by_investec_account_id", None),
-        "funded_amount": annotation.funded_amount,
+        "waiting_for_cover": bool(annotation.waiting_for_cover),
+        "waiting_for_cover_note": annotation.waiting_for_cover_note,
         "note": annotation.note,
         "status": annotation.status,
         "matched_transaction_id": annotation.matched_transaction_id,
         "description": pending_row.description if pending_row else None,
         "amount": pending_row.amount if pending_row else None,
+        "transaction_type": pending_row.transaction_type if pending_row else None,
         "transaction_date": pending_row.transaction_date.isoformat() if pending_row and pending_row.transaction_date else None,
         "transaction_id": pending_row.id if pending_row else None,
     }

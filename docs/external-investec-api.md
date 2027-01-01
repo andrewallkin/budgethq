@@ -90,7 +90,48 @@ These endpoints ingest Investec data into BudgetHQ. They are separate from the l
 
 `POST /sync` enforces a 60-second per-user cooldown and a single-flight lock. A second call inside that window returns `429` with `Retry-After` and does not call Investec.
 
-Without a date range, sync uses the normal recent window (`last_synced` minus 1 day, or 180 days on first sync). `from_date`/`to_date` (`YYYY-MM-DD`) or `months` (1–12) fetch that range for backfills. Invalid, reversed, future, or longer-than-12-month ranges return `400`. Each account result includes `new_transactions`, `categorized`, and `skipped_collisions`.
+Without a date range, sync uses the normal recent window (`last_synced` minus 7 days, or 180 days on first sync). `from_date`/`to_date` (`YYYY-MM-DD`) or `months` (1–12) fetch that range for backfills. Invalid, reversed, future, or longer-than-12-month ranges return `400`. Each account result includes `new_transactions`, `categorized`, and `skipped_collisions`.
+
+### Re-issued transactions
+
+Investec sometimes re-issues a transaction with a new id, date or description. Sync matches on Investec's id, amount, direction, dates, posted order and running balance, and never on the description. `INVESTEC_SYNC_MERGE_MODE` controls what happens when exactly one stored row fits:
+
+- `log_only` (default): logs the match and still inserts the new row, so duplicates remain possible.
+- `apply`: updates the stored row. Category, notes, links and the hidden flag are kept.
+
+If several stored rows fit, sync never picks one. It logs a warning.
+
+### Reconciliation
+
+```
+GET /api/external/investec/reconcile?account_id=1&from_date=2026-11-01&to_date=2026-12-31
+```
+
+Works with the read-only key and writes nothing. `account_id` is the BudgetHQ account id. The range can't exceed 12 months or end in the future.
+
+| Field | Meaning |
+|-------|---------|
+| `in_sync` | Nothing is missing or extra, every running balance matches, and the latest balance matches when it could be compared |
+| `feed_count`, `db_count` | Posted transactions at Investec, and visible ones in BudgetHQ |
+| `missing_from_budgethq` | In the feed but not stored, or only stored as hidden |
+| `extra_in_budgethq` | Visible in BudgetHQ but not in the feed, usually a duplicate |
+| `running_balance_mismatches` | Matched rows whose stored running balance differs. Makes `in_sync` false |
+| `hidden_duplicate_pairs` | A visible row, its hidden duplicate, and `final_id_held_by`: `visible`, `hidden` or `null` |
+| `ambiguous_matches` | Feed rows with several possible stored rows |
+| `ambiguous_payments` | Payments that could have gone to more than one of the user's accounts, with the possible `candidates`. Nothing is chosen; see [receiving account](external-budget-transactions-api.md#patch-transactionsidreceiving-account). Doesn't affect `in_sync` |
+| `accounts_without_type` | Every account the user hasn't given a type: `[{source, account_id, account_name}]`, where `source` is `investec` or `manual`. Doesn't affect `in_sync` |
+| `latest_balance_match` | Newest stored running balance against the live balance. `null` unless the range ends today |
+
+### Account types
+
+| Method | Path | Key | Purpose |
+|--------|------|-----|---------|
+| `GET` | `/account-settings` | read-only | BudgetHQ account ids, names, `is_primary` and `account_type`. Doesn't call Investec |
+| `PATCH` | `/account-settings/{account_id}` | full-access | Body `{"account_type": "loan"}`: `transactional`, `savings` or `loan` |
+
+`account_type` is `null` until the user sets it, here or on the Accounts page. Ask the user; never work it out from an account's name. Until it is set, the account isn't treated as a loan, so payments into it may not count as Loan Repayment.
+
+Money paid into a `loan` account counts as spending. Changing a type updates the current and future periods, never saved ones. The primary account is always `transactional`.
 
 ---
 
@@ -165,6 +206,6 @@ POST /api/external/investec/accounts/{account_id}/payments
 
 ## Related
 
-- [External Budget & Transactions API](external-budget-transactions-api.md) — stored transactions, categories, and refund links. That API does not call Investec live and cannot queue a payment.
+- [External Budget & Transactions API](external-budget-transactions-api.md) — stored transactions, categories, and covers. That API does not call Investec live and cannot queue a payment.
 - [External Investments API](external-investments-api.md) — investment sleeve balances.
 - [External Manual Accounts API](external-manual-accounts-api.md) — balance-only accounts that are not Investec accounts.

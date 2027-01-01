@@ -1,10 +1,11 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import axios from 'axios'
 import { Search, ChevronDown, ChevronLeft, ChevronRight, AlertTriangle, RefreshCw, Sparkles, Download, Link2, SlidersHorizontal, Wallet, Eye } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { formatCurrency, formatDateSafe } from '../utils/numberFormatting'
 import BlurredValue from '../components/BlurredValue'
 import TransactionDetailsModal from '../components/TransactionDetailsModal'
+import WaitingForCover from '../components/WaitingForCover'
 import TransactionExportModal from '../components/TransactionExportModal'
 import { BankingLoading, BankingPageHeader } from '../components/BankingNav'
 import {
@@ -356,7 +357,6 @@ export default function BankTransactions() {
     const [hiddenCount, setHiddenCount] = useState(0)
     const [pendingRows, setPendingRows] = useState([])
     const [showDismissedPending, setShowDismissedPending] = useState(false)
-    const [manualAccounts, setManualAccounts] = useState([])
     const [rulePromptId, setRulePromptId] = useState(null)
 
     const [filters, setFilters] = useState({
@@ -365,6 +365,7 @@ export default function BankTransactions() {
         account_id: '',
         category: '',
         transaction_type: 'All',
+        waiting_for_cover: false,
         search: '',
         limit: 50,
         offset: 0,
@@ -376,16 +377,26 @@ export default function BankTransactions() {
         to_date: '',
         category: '',
         transaction_type: 'All',
+        waiting_for_cover: false,
     })
     const [accountsLoaded, setAccountsLoaded] = useState(false)
     const initialLoadDoneRef = useRef(false)
+    const [searchParams, setSearchParams] = useSearchParams()
+    const linkedTransactionId = searchParams.get('transaction')
+
+    // Other pages link straight to one transaction, including hidden ones.
+    useEffect(() => {
+        if (!linkedTransactionId) return
+        openTransactionById(linkedTransactionId)
+        setSearchParams((params) => {
+            params.delete('transaction')
+            return params
+        }, { replace: true })
+    }, [linkedTransactionId])
 
     useEffect(() => {
         fetchAccounts()
         fetchPending()
-        axios.get('/api/manual-accounts').then((response) => {
-            setManualAccounts(Array.isArray(response.data) ? response.data : [])
-        }).catch(() => setManualAccounts([]))
     }, [])
 
     useEffect(() => {
@@ -428,6 +439,7 @@ export default function BankTransactions() {
         if (merged.transaction_type !== 'All') params.append('transaction_type', merged.transaction_type)
         if (merged.search) params.append('search', merged.search)
         if (merged.category) params.append('category', merged.category)
+        if (merged.waiting_for_cover) params.append('waiting_for_cover', 'true')
         params.append('limit', merged.limit)
         params.append('include_hidden', (merged.include_hidden ?? showHidden) ? 'true' : 'false')
         return params
@@ -587,6 +599,7 @@ export default function BankTransactions() {
     const handleHiddenChange = async () => {
         await refreshSelectedTransaction()
         await fetchTransactions()
+        fetchPending()
     }
 
     const handleBulkCategorize = async () => {
@@ -621,6 +634,7 @@ export default function BankTransactions() {
             to_date: filters.to_date,
             category: filters.category,
             transaction_type: filters.transaction_type,
+            waiting_for_cover: filters.waiting_for_cover,
         })
         setShowFilterDialog(true)
     }
@@ -638,6 +652,7 @@ export default function BankTransactions() {
             to_date: '',
             category: '',
             transaction_type: 'All',
+            waiting_for_cover: false,
         }
         setFilterDraft(cleared)
         setFilters((prev) => ({ ...prev, ...cleared }))
@@ -651,8 +666,19 @@ export default function BankTransactions() {
         filters.to_date,
         filters.category,
         filters.transaction_type !== 'All',
+        filters.waiting_for_cover,
     ].filter(Boolean).length
     const draftPreset = matchingDatePreset(filterDraft.from_date, filterDraft.to_date)
+
+    const openTransactionById = async (transactionId) => {
+        try {
+            const response = await axios.get(`/api/investec/transactions/${transactionId}`)
+            setSelectedTransaction(response.data)
+            setShowDetailsModal(true)
+        } catch (err) {
+            setError(err.response?.data?.detail || 'Could not open that transaction')
+        }
+    }
 
     const openDetails = (txn) => {
         setSelectedTransaction(txn)
@@ -678,7 +704,7 @@ export default function BankTransactions() {
                         </button>
                         <button type="button" onClick={() => setShowExportModal(true)} className={paperBtnGhost}>
                             <Download className="h-4 w-4" aria-hidden="true" />
-                            Export
+                            Export PDF
                         </button>
                     </>
                 }
@@ -864,6 +890,16 @@ export default function BankTransactions() {
                             <CategoryOptions />
                         </select>
                     </div>
+
+                    <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm text-[var(--paper-ink)]">
+                        <input
+                            type="checkbox"
+                            checked={filterDraft.waiting_for_cover}
+                            onChange={(e) => setFilterDraft((prev) => ({ ...prev, waiting_for_cover: e.target.checked }))}
+                            className="h-4 w-4"
+                        />
+                        Only waiting to be covered
+                    </label>
                 </div>
             </PaperDialog>
 
@@ -887,7 +923,17 @@ export default function BankTransactions() {
                         {pendingRows.map((row) => (
                             <li key={row.pending_key} className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--paper-line)] px-4 py-3 last:border-0 sm:px-5">
                                 <div className="min-w-0">
-                                    <p className="text-sm text-[var(--paper-ink)]">{row.description || row.pending_key}</p>
+                                    {row.transaction_id ? (
+                                        <button
+                                            type="button"
+                                            onClick={() => openTransactionById(row.transaction_id)}
+                                            className="cursor-pointer text-left text-sm text-[var(--paper-ink)] underline-offset-2 hover:underline focus-visible:underline"
+                                        >
+                                            {row.description || row.pending_key}
+                                        </button>
+                                    ) : (
+                                        <p className="text-sm text-[var(--paper-ink)]">{row.description || row.pending_key}</p>
+                                    )}
                                     <p className="text-xs text-[var(--paper-muted)]">
                                         {row.status}
                                         {row.amount != null ? ` · ${formatCurrency(Math.abs(row.amount))}` : ''}
@@ -908,34 +954,6 @@ export default function BankTransactions() {
                                     >
                                         <option value="">Uncategorized</option>
                                         <CategoryOptions />
-                                    </select>
-                                    <label className="sr-only" htmlFor={`pending-funding-${row.pending_key}`}>Savings funding</label>
-                                    <select
-                                        id={`pending-funding-${row.pending_key}`}
-                                        value={
-                                            row.funded_by_investec_account_id
-                                                ? `investec:${row.funded_by_investec_account_id}`
-                                                : (row.funded_by_manual_account_id ? `manual:${row.funded_by_manual_account_id}` : '')
-                                        }
-                                        onChange={async (e) => {
-                                            const value = e.target.value
-                                            const payload = { funded_by_manual_account_id: null, funded_by_investec_account_id: null }
-                                            if (value.startsWith('manual:')) payload.funded_by_manual_account_id = Number(value.slice(7))
-                                            if (value.startsWith('investec:')) payload.funded_by_investec_account_id = Number(value.slice(9))
-                                            await axios.patch(`/api/investec/pending-transactions/${row.pending_key}`, payload)
-                                            fetchPending()
-                                        }}
-                                        className="rounded-md border border-[var(--paper-line)] bg-transparent px-2 py-1 text-xs"
-                                    >
-                                        <option value="">Not funded from savings</option>
-                                        {manualAccounts.filter((account) => !account.is_archived).map((account) => (
-                                            <option key={`manual-${account.id}`} value={`manual:${account.id}`}>{account.name}</option>
-                                        ))}
-                                        {accounts.filter((account) => !account.is_primary && account.is_active !== false).map((account) => (
-                                            <option key={`investec-${account.id}`} value={`investec:${account.id}`}>
-                                                {account.reference_name || account.account_name || `Investec ${account.id}`}
-                                            </option>
-                                        ))}
                                     </select>
                                     <label className="sr-only" htmlFor={`pending-note-${row.pending_key}`}>Note</label>
                                     <input
@@ -975,6 +993,18 @@ export default function BankTransactions() {
                                         </button>
                                     )}
                                 </div>
+                                {row.status === 'pending' && row.transaction_type !== 'CREDIT' ? (
+                                    <div className="w-full">
+                                        <WaitingForCover
+                                            waiting={row.waiting_for_cover}
+                                            note={row.waiting_for_cover_note}
+                                            onSave={async (values) => {
+                                                await axios.patch(`/api/investec/pending-transactions/${row.pending_key}`, values)
+                                                await fetchPending()
+                                            }}
+                                        />
+                                    </div>
+                                ) : null}
                             </li>
                         ))}
                     </ul>
@@ -1102,6 +1132,17 @@ export default function BankTransactions() {
                                                                     Create rule from this
                                                                 </button>
                                                             )}
+                                                            {txn.waiting_for_cover && (
+                                                                <span className="inline-flex min-h-8 items-center whitespace-nowrap rounded-md border border-[var(--paper-accent)] px-2 text-xs text-[var(--paper-ink)]">
+                                                                    Waiting to be covered
+                                                                </span>
+                                                            )}
+                                                            {txn.possible_duplicate_of_id && (
+                                                                <span className="inline-flex min-h-8 items-center gap-1 rounded-md border border-[var(--paper-brick)]/40 px-2 text-xs text-[var(--paper-brick)]">
+                                                                    <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                                                                    Possible duplicate
+                                                                </span>
+                                                            )}
                                                             {txn.hidden && (
                                                                 <>
                                                                     <span className="inline-flex min-h-8 items-center rounded-md border border-[var(--paper-line)] px-2 text-xs text-[var(--paper-muted)]">
@@ -1193,6 +1234,7 @@ export default function BankTransactions() {
                 }}
                 deletingId={deletingId}
                 onTransactionUpdated={handleHiddenChange}
+                onOpenTransaction={openTransactionById}
                 primaryAccountId={accounts.find((a) => a.is_primary)?.id ?? null}
             />
 
@@ -1268,9 +1310,6 @@ export default function BankTransactions() {
             <TransactionExportModal
                 isOpen={showExportModal}
                 onClose={() => setShowExportModal(false)}
-                accounts={accounts}
-                initialFromDate={filters.from_date}
-                initialToDate={filters.to_date}
             />
 
             <PaperDialog

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from . import models
 from .budget_period import get_current_period, get_period_dates_for_end_month
+from .utils import sast_today
 
 
 def period_key(year: int, month: int) -> int:
@@ -111,7 +112,7 @@ def load_resolved_plan(
     month: Optional[int] = None,
     today: Optional[date] = None,
 ) -> ResolvedPlan:
-    today = today or date.today()
+    today = today or sast_today()
     start_day = start_day_for_user(user)
     if year is None or month is None:
         year, month = current_end_month(today, start_day)

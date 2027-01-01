@@ -108,7 +108,8 @@ export default function EmergencySavings() {
             const budgetRes = await axios.get('/api/budget/default_user')
 
             if (budgetRes.data && Object.keys(budgetRes.data).length > 0) {
-                const needs = budgetRes.data.needs || []
+                // Excluded lines are cash set aside, not monthly living costs.
+                const needs = (budgetRes.data.needs || []).filter((item) => !item.excluded)
                 const totalNeeds = needs.reduce((sum, item) => sum + (item.amount || 0), 0)
                 setNeedsTotal(totalNeeds)
             }
