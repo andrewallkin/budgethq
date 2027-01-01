@@ -8,17 +8,19 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from . import models
 from . import rule_matching
+from .config import get_settings
 from .database import SessionLocal
 from .investec_service import InvestecService
+from .investec_matching import REISSUED, match_posted_batch, overlap_start
 from .investec_transaction_identity import (
     _running_balance,
-    assign_occurrences,
+    base_fingerprint,
     disambiguated_occurrence_uuid,
     legacy_transaction_uuid,
-    match_existing_transaction,
+    native_uuid,
     next_occurrence_index,
+    posted_order,
     resolve_insert_uuid,
-    stored_base_fingerprint,
 )
 from .pending_transactions import apply_pending_annotations_to_posted, upsert_pending_rows
 from .transaction_categorizer import TransactionCategorizer
@@ -374,8 +376,9 @@ def _sync_account_transactions(
     # Determine date range for sync
     if from_date is None:
         if account.last_synced:
-            # Fetch from last sync (with 1-day overlap to catch updates)
-            from_date = (account.last_synced - timedelta(days=1)).strftime("%Y-%m-%d")
+            # Overlap the last sync so a stored row is only missing from the feed
+            # when Investec has really replaced it.
+            from_date = overlap_start(account.last_synced.date()).isoformat()
         else:
             # Initial sync: fetch last 180 days (6 months)
             from_date = (datetime.utcnow() - timedelta(days=180)).strftime("%Y-%m-%d")
@@ -405,7 +408,7 @@ def _sync_account_transactions(
     valid_rules = [rule for rule in rules if is_valid_category(rule.category)]
 
     new_count, categorized_count, skipped_collisions = _ingest_posted_transactions(
-        db, user, account, api_transactions, valid_rules
+        db, user, account, api_transactions, valid_rules, from_date, to_date
     )
     upsert_pending_rows(db, user, account, pending_transactions)
 
@@ -502,7 +505,13 @@ def _sync_historical_transactions_locked(db, user, months, service, accounts) ->
             )
 
             new_count, categorized_count, skipped = _ingest_posted_transactions(
-                db, user, account, api_transactions, valid_rules
+                db,
+                user,
+                account,
+                api_transactions,
+                valid_rules,
+                from_date.strftime("%Y-%m-%d"),
+                to_date.strftime("%Y-%m-%d"),
             )
             upsert_pending_rows(db, user, account, pending_transactions)
             total_new += new_count
@@ -570,53 +579,109 @@ def _backfill_identity(existing: models.BankTransaction, assigned: dict) -> None
         existing.running_balance = running
 
 
-def _warn_if_legacy_row_unclaimed(existing_rows, claimed_ids: set[int], assigned: dict, account, api_txn: dict) -> None:
-    """Safety net: flag a possible duplicate before inserting occurrence >= 2
-    while an unclaimed legacy row with the same fingerprint is still unmatched."""
-    if assigned.get("occurrence_index", 1) < 2:
-        return
-    for row in existing_rows:
-        if getattr(row, "id", None) in claimed_ids:
-            continue
-        if getattr(row, "investec_native_uuid", None) is not None:
-            continue
-        if stored_base_fingerprint(account.investec_account_id, row) == assigned["fingerprint"]:
-            logger.warning(
-                "Inserting occurrence %s while unclaimed legacy row with same fingerprint remains unmatched: "
-                "stored_row_id=%s new date=%s amount=%s type=%s description=%s",
-                assigned["occurrence_index"],
-                getattr(row, "id", None),
-                api_txn.get("transactionDate"),
-                api_txn.get("amount"),
-                api_txn.get("type"),
-                api_txn.get("description"),
-            )
+def _native_id_taken(db: Session, user_id: int, native: str, row_id: int) -> bool:
+    return (
+        db.query(models.BankTransaction.id)
+        .filter(
+            models.BankTransaction.user_id == user_id,
+            models.BankTransaction.investec_native_uuid == native,
+            models.BankTransaction.id != row_id,
+        )
+        .first()
+        is not None
+    )
+
+
+def _overwrite_identity(db: Session, existing: models.BankTransaction, assigned: dict) -> None:
+    """Point a stored row at the identity Investec re-issued it under.
+
+    Category, notes, links and the hidden flag belong to the user and stay.
+    """
+    api_txn = assigned["api_txn"]
+    native = assigned.get("native_uuid")
+    if native and native != existing.investec_native_uuid:
+        if _native_id_taken(db, existing.user_id, native, existing.id):
+            logger.warning("Re-issued Investec id already belongs to another row: stored_row_id=%s", existing.id)
             return
+        existing.investec_native_uuid = native
+    if assigned.get("posted_order") is not None:
+        existing.investec_posted_order = assigned["posted_order"]
+    for column, key in (
+        ("transaction_date", "transactionDate"),
+        ("posting_date", "postingDate"),
+        ("value_date", "valueDate"),
+    ):
+        parsed = _parse_date(api_txn.get(key))
+        if parsed is not None:
+            setattr(existing, column, parsed)
+    if api_txn.get("runningBalance") is not None:
+        existing.running_balance = api_txn["runningBalance"]
+    if api_txn.get("description"):
+        existing.description = api_txn["description"]
 
 
-def _ingest_posted_transactions(db: Session, user, account, api_transactions, valid_rules):
-    """Insert missing posted occurrences without dropping same-day repeats."""
+def _log_match(message: str, account, api_txn: dict, rows) -> None:
+    logger.warning(
+        "%s: account=%s stored_row_ids=%s date=%s amount=%s type=%s",
+        message,
+        account.id,
+        [getattr(row, "id", None) for row in rows],
+        api_txn.get("transactionDate"),
+        api_txn.get("amount"),
+        api_txn.get("type"),
+    )
+
+
+def _ingest_posted_transactions(
+    db: Session,
+    user,
+    account,
+    api_transactions,
+    valid_rules,
+    window_start: str | None = None,
+    window_end: str | None = None,
+):
+    """Insert posted transactions that aren't stored yet, keeping genuine repeats.
+
+    The window is the date range the feed was fetched for.
+    """
+    apply_merges = get_settings().investec_sync_merge_mode == "apply"
     new_count = 0
     categorized_count = 0
     skipped_collisions = 0
     existing_rows = _posted_rows_for_account(db, user.id, account.id)
-    claimed_ids: set[int] = set()
     reserved_uuids: set[str] = set()
 
-    for assigned in assign_occurrences(api_transactions):
-        api_txn = assigned["api_txn"]
-        existing = match_existing_transaction(
-            assigned, existing_rows, claimed_ids, account.investec_account_id
-        )
-        if existing:
-            claimed_ids.add(existing.id)
-            _backfill_identity(existing, assigned)
+    for match in match_posted_batch(api_transactions, existing_rows, window_start, window_end):
+        api_txn = match.api_txn
+        assigned = {
+            "api_txn": api_txn,
+            "native_uuid": native_uuid(api_txn),
+            "posted_order": posted_order(api_txn),
+            "occurrence_index": 1,
+            "fingerprint": base_fingerprint(api_txn),
+        }
+        possible_duplicate_of = None
+        if match.row is not None and match.kind != REISSUED:
+            _backfill_identity(match.row, assigned)
             continue
+        if match.row is not None:
+            if apply_merges:
+                _log_match("Merged re-issued Investec transaction", account, api_txn, [match.row])
+                _overwrite_identity(db, match.row, assigned)
+                continue
+            _log_match("Log only: would merge re-issued Investec transaction", account, api_txn, [match.row])
+            possible_duplicate_of = match.row.id
+        elif match.covered and apply_merges:
+            _log_match("Not inserting; identical rows are already stored", account, api_txn, match.candidates)
+            continue
+        elif match.ambiguous:
+            _log_match("Possible duplicate inserted; could not choose a match", account, api_txn, match.candidates)
+            possible_duplicate_of = match.candidates[0].id
 
         occurrence_index = next_occurrence_index(
             existing_rows, assigned["fingerprint"], account.investec_account_id
         )
-        _warn_if_legacy_row_unclaimed(existing_rows, claimed_ids, assigned, account, api_txn)
         investec_uuid = resolve_insert_uuid(
             api_txn,
             occurrence_index,
@@ -641,6 +706,7 @@ def _ingest_posted_transactions(db: Session, user, account, api_transactions, va
             value_date=_parse_date(api_txn.get("valueDate")),
             card_number=api_txn.get("cardNumber"),
             running_balance=api_txn.get("runningBalance"),
+            possible_duplicate_of_id=possible_duplicate_of,
             synced_at=get_sast_now()
         )
 
@@ -676,8 +742,6 @@ def _ingest_posted_transactions(db: Session, user, account, api_transactions, va
             continue
 
         existing_rows.append(new_txn)
-        if getattr(new_txn, "id", None) is not None:
-            claimed_ids.add(new_txn.id)
         new_count += 1
         rule = rule_matching.get_matching_rule(
             new_txn.description,

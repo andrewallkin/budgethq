@@ -14,6 +14,11 @@ export default defineConfig({
         settingsPreview ? settingsConnectionsPreview() : null,
         staticPreview ? staticPayslipPreview() : null,
     ].filter(Boolean),
+    test: {
+        environment: 'jsdom',
+        include: ['src/**/*.test.jsx'],
+        restoreMocks: true,
+    },
     server: {
         host: '0.0.0.0',
         port: 5173,

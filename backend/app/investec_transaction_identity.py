@@ -1,4 +1,9 @@
-"""Stable identity for Investec transactions, including same-day repeats."""
+"""Row ids for Investec transactions, and matching for pending holds.
+
+Posted transactions are matched in investec_matching.py, which never reads
+descriptions. The description-based hashes here only give new rows a unique id
+and match pending holds, which have no native id to match on.
+"""
 
 from __future__ import annotations
 

@@ -34,6 +34,12 @@ Open http://localhost:3000. The backend listens on `127.0.0.1:${BACKEND_PORT:-80
 
 Put your own reverse proxy and firewall in front before exposing the frontend port on a public host.
 
+## Budget period snapshots
+
+Budget periods before 2027-01 are frozen ([#126](https://github.com/andrewallkin/budgethq/issues/126)). Migration `058_frozen_budget_periods` saves them once, before any other data changes, so take a database dump before deploying it. Each row holds the figures the Budget Analysis page showed, and the API's answer at the time for audit. 2027-01 is saved only as a baseline and stays live.
+
+Saved rows are never updated. Downgrading past `058` deletes them, and upgrading again saves whatever the database holds at that point, so restore the dump rather than re-running it.
+
 ## This VPS
 
 The [vps-control-panel](https://github.com/andrewallkin/vps-control-panel) deploys this repository’s `docker-compose.yml` in **image mode**:

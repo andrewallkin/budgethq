@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -39,6 +40,9 @@ class Settings(BaseSettings):
     investments_fx_base_currency: str = "ZAR"
     investments_fx_cache_seconds: int = 900
     gcs_payslips_bucket_name: str | None = None
+
+    # "log_only" lists the re-issued Investec rows sync would merge; "apply" merges them
+    investec_sync_merge_mode: Literal["log_only", "apply"] = "log_only"
 
     # logging (optional)
     log_dir: str | None = None

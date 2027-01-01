@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import axios from 'axios'
 import { Search, ChevronDown, ChevronLeft, ChevronRight, AlertTriangle, RefreshCw, Sparkles, Download, Link2, SlidersHorizontal, Wallet, Eye } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { formatCurrency, formatDateSafe } from '../utils/numberFormatting'
 import BlurredValue from '../components/BlurredValue'
 import TransactionDetailsModal from '../components/TransactionDetailsModal'
@@ -379,6 +379,18 @@ export default function BankTransactions() {
     })
     const [accountsLoaded, setAccountsLoaded] = useState(false)
     const initialLoadDoneRef = useRef(false)
+    const [searchParams, setSearchParams] = useSearchParams()
+    const linkedTransactionId = searchParams.get('transaction')
+
+    // Other pages link straight to one transaction, including hidden ones.
+    useEffect(() => {
+        if (!linkedTransactionId) return
+        openTransactionById(linkedTransactionId)
+        setSearchParams((params) => {
+            params.delete('transaction')
+            return params
+        }, { replace: true })
+    }, [linkedTransactionId])
 
     useEffect(() => {
         fetchAccounts()
@@ -653,6 +665,16 @@ export default function BankTransactions() {
         filters.transaction_type !== 'All',
     ].filter(Boolean).length
     const draftPreset = matchingDatePreset(filterDraft.from_date, filterDraft.to_date)
+
+    const openTransactionById = async (transactionId) => {
+        try {
+            const response = await axios.get(`/api/investec/transactions/${transactionId}`)
+            setSelectedTransaction(response.data)
+            setShowDetailsModal(true)
+        } catch (err) {
+            setError(err.response?.data?.detail || 'Could not open that transaction')
+        }
+    }
 
     const openDetails = (txn) => {
         setSelectedTransaction(txn)
@@ -1102,6 +1124,12 @@ export default function BankTransactions() {
                                                                     Create rule from this
                                                                 </button>
                                                             )}
+                                                            {txn.possible_duplicate_of_id && (
+                                                                <span className="inline-flex min-h-8 items-center gap-1 rounded-md border border-[var(--paper-brick)]/40 px-2 text-xs text-[var(--paper-brick)]">
+                                                                    <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                                                                    Possible duplicate
+                                                                </span>
+                                                            )}
                                                             {txn.hidden && (
                                                                 <>
                                                                     <span className="inline-flex min-h-8 items-center rounded-md border border-[var(--paper-line)] px-2 text-xs text-[var(--paper-muted)]">
@@ -1193,6 +1221,7 @@ export default function BankTransactions() {
                 }}
                 deletingId={deletingId}
                 onTransactionUpdated={handleHiddenChange}
+                onOpenTransaction={openTransactionById}
                 primaryAccountId={accounts.find((a) => a.is_primary)?.id ?? null}
             />
 

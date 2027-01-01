@@ -14,6 +14,7 @@ import BlurredValue from '../components/BlurredValue'
 import AddManualAccountModal from '../components/AddManualAccountModal'
 import { BankingLoading, BankingPageHeader } from '../components/BankingNav'
 import ConfirmModal from '../components/ConfirmModal'
+import SyncIntegrityPanel from '../components/SyncIntegrityPanel'
 import { useAutoClearingMessage } from '../hooks/useAutoClearingMessage'
 import {
     PaperCard,
@@ -606,6 +607,8 @@ export default function AccountsDashboard() {
                     </div>
                 )}
             </PaperCard>
+
+            <SyncIntegrityPanel accounts={accounts} />
 
             <AddManualAccountModal
                 isOpen={addModalOpen}

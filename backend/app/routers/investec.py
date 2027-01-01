@@ -17,13 +17,21 @@ from datetime import datetime, timedelta
 from .. import models, auth
 from ..database import get_db
 from ..utils import encrypt_api_key, decrypt_api_key, get_sast_now
+from ..investec_reconcile import reconcile_account
 from ..investec_service import InvestecService
 from ..transaction_categorizer import TransactionCategorizer
 from ..investec_sync import _sync_user_accounts, _sync_account_transactions
 from ..logging_utils import redact_description
 from ..transaction_budget_summary import build_budget_comparison
 from ..transaction_categories import VALID_TRANSACTION_CATEGORIES, is_valid_category
-from ..transaction_mutations import set_transaction_category, set_transaction_funding, set_transaction_hidden
+from ..transaction_mutations import (
+    clear_duplicate_warning,
+    hidden_duplicate_ids,
+    open_duplicate_warning,
+    set_transaction_category,
+    set_transaction_funding,
+    set_transaction_hidden,
+)
 from ..rule_matching import get_matching_rule, matches_rule_pattern, rule_applies_to_type
 from ..transaction_links import (
     create_transaction_link,
@@ -149,6 +157,7 @@ class TransactionResponse(BaseModel):
     linked_debits: List[LinkedTransactionSummaryResponse] = []
     effective_amount: Optional[float] = None
     has_links: bool = False
+    possible_duplicate_of_id: Optional[int] = None
 
     class Config:
         from_attributes = True
@@ -528,6 +537,18 @@ async def sync_accounts(
         )
 
 
+@router.get("/reconcile")
+def reconcile_account_transactions(
+    account_id: int = Query(...),
+    from_date: str = Query(...),
+    to_date: str = Query(...),
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Compare stored transactions with the live Investec feed. Writes nothing."""
+    return reconcile_account(db, current_user, account_id, from_date, to_date)
+
+
 @router.patch("/accounts/{account_id}", response_model=AccountResponse)
 async def update_account(
     account_id: int,
@@ -624,6 +645,7 @@ def serialize_transaction(
     splits: Optional[list] = None,
     funded_by_manual_account_name: Optional[str] = None,
     funded_by_investec_account_name: Optional[str] = None,
+    hidden_duplicates: Optional[set] = None,
 ) -> TransactionResponse:
     linked_credits: List[LinkedTransactionSummaryResponse] = []
     linked_debits: List[LinkedTransactionSummaryResponse] = []
@@ -677,6 +699,7 @@ def serialize_transaction(
         linked_debits=linked_debits,
         effective_amount=effective_amount,
         has_links=has_links,
+        possible_duplicate_of_id=open_duplicate_warning(transaction, hidden_duplicates or set()),
     )
 
 
@@ -705,6 +728,7 @@ def serialize_transactions(db: Session, user_id: int, transactions: List[models.
         account.id: account_display_name(account)
         for account in db.query(models.InvestecAccount).filter(models.InvestecAccount.user_id == user_id).all()
     }
+    hidden_duplicates = hidden_duplicate_ids(db, transactions)
     return [
         serialize_transaction(
             txn,
@@ -713,6 +737,7 @@ def serialize_transactions(db: Session, user_id: int, transactions: List[models.
             splits=[serialize_split(row) for row in splits_by_txn.get(txn.id, [])],
             funded_by_manual_account_name=account_names.get(getattr(txn, "funded_by_manual_account_id", None)),
             funded_by_investec_account_name=investec_names.get(getattr(txn, "funded_by_investec_account_id", None)),
+            hidden_duplicates=hidden_duplicates,
         )
         for txn in transactions
     ]
@@ -1258,6 +1283,17 @@ async def update_transaction(
 
     serialized = serialize_transactions(db, current_user.id, [transaction])
     return serialized[0]
+
+
+@router.delete("/transactions/{transaction_id}/duplicate-warning", response_model=TransactionResponse)
+async def dismiss_duplicate_warning(
+    transaction_id: int,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Mark this row as a genuine transaction, not a second copy."""
+    transaction = clear_duplicate_warning(db, current_user.id, transaction_id)
+    return serialize_transactions(db, current_user.id, [transaction])[0]
 
 
 @router.get("/transactions/{transaction_id}/links", response_model=TransactionLinksResponse)

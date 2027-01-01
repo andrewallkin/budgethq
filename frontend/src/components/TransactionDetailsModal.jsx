@@ -47,6 +47,7 @@ export default function TransactionDetailsModal({
     onDelete,
     deletingId,
     onTransactionUpdated,
+    onOpenTransaction,
     primaryAccountId = null,
 }) {
     const [showLinkPicker, setShowLinkPicker] = useState(false)
@@ -155,6 +156,16 @@ export default function TransactionDetailsModal({
         }
     }
 
+    const handleNotDuplicate = async () => {
+        setHideError('')
+        try {
+            await axios.delete(`/api/investec/transactions/${transaction.id}/duplicate-warning`)
+            await onTransactionUpdated?.()
+        } catch (err) {
+            setHideError(err.response?.data?.detail || 'Could not clear the duplicate warning')
+        }
+    }
+
     const handleToggleHidden = async () => {
         setHiding(true)
         setHideError('')
@@ -221,6 +232,26 @@ export default function TransactionDetailsModal({
                 }
             >
                 <div className="space-y-6">
+                    {transaction.possible_duplicate_of_id ? (
+                        <div className="rounded-md border border-[var(--paper-brick)]/40 p-4">
+                            <p className="text-sm font-medium text-[var(--paper-brick)]">Possible duplicate</p>
+                            <p className="mt-1 text-sm text-[var(--paper-muted)]">
+                                Another stored transaction has the same amount and nearly the same date. If this is a copy, hide it.
+                            </p>
+                            <div className="mt-3 flex flex-wrap gap-2">
+                                <button
+                                    type="button"
+                                    className={paperBtnGhost}
+                                    onClick={() => onOpenTransaction?.(transaction.possible_duplicate_of_id)}
+                                >
+                                    View the other one
+                                </button>
+                                <button type="button" className={paperBtnGhost} onClick={handleNotDuplicate}>
+                                    Not a duplicate
+                                </button>
+                            </div>
+                        </div>
+                    ) : null}
                     <div className="rounded-md border border-[var(--paper-line)] bg-[var(--paper-canvas)] p-4">
                         <p className={paperEyebrow}>
                             {isDebit && transaction.linked_credits?.length ? 'Effective amount' : 'Amount'}
@@ -315,7 +346,7 @@ export default function TransactionDetailsModal({
                     )}
 
                     {hideError && (
-                        <p className="text-sm text-[var(--paper-brick)]">{hideError}</p>
+                        <p role="alert" className="text-sm text-[var(--paper-brick)]">{hideError}</p>
                     )}
 
                     {transaction.hidden && (

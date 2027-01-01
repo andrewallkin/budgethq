@@ -143,6 +143,27 @@ class Budget(Base):
     categories = relationship("BudgetCategory", back_populates="budget")
 
 
+class FrozenBudgetPeriod(Base):
+    """A budget period saved as the page showed it. Rows are never updated."""
+    __tablename__ = "frozen_budget_periods"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "period_end_year", "period_end_month", name="uq_frozen_budget_periods_user_period"
+        ),
+    )
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    period_end_year = Column(Integer, nullable=False)
+    period_end_month = Column(Integer, nullable=False)
+    # True for 2027-01, which is saved for comparison only and stays live.
+    is_baseline = Column(Boolean, nullable=False, server_default="false", default=False)
+    payload = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=False)
+    # What the API returned for the same period, kept for audit only.
+    api_response = Column(JSON().with_variant(JSONB(), "postgresql"), nullable=False)
+    captured_at = Column(DateTime, default=get_sast_now)
+
+
 class EmergencySavings(Base):
     __tablename__ = "emergency_savings"
 
@@ -649,6 +670,10 @@ class BankTransaction(Base):
     applied_rule_id = Column(Integer, ForeignKey("categorization_rules.id", ondelete="SET NULL"), nullable=True)
     category_source = Column(String(10), nullable=True)
     budget_period_override = Column(String(7), nullable=True, index=True)
+    # Set when sync stores a row that may be a second copy of another one.
+    possible_duplicate_of_id = Column(
+        Integer, ForeignKey("bank_transactions.id", ondelete="SET NULL"), nullable=True
+    )
 
     # Metadata
     synced_at = Column(DateTime, default=get_sast_now)

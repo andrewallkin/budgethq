@@ -7,6 +7,7 @@ from .transaction_links import (
     effective_debit_amount,
     get_links_for_transaction,
 )
+from .transaction_mutations import hidden_duplicate_ids, open_duplicate_warning
 from .transaction_query import (
     account_display_name,
     build_transactions_query,
@@ -30,6 +31,7 @@ def transaction_payload(
     splits=None,
     funded_by_manual_account_name=None,
     funded_by_investec_account_name=None,
+    hidden_duplicates=None,
 ) -> dict:
     links = links if links is not None else []
     account = getattr(txn, "account", None)
@@ -75,6 +77,7 @@ def transaction_payload(
         "has_links": bool(links),
         "linked_credits": linked_credits,
         "linked_debits": linked_debits,
+        "possible_duplicate_of_id": open_duplicate_warning(txn, hidden_duplicates or set()),
     }
 
 
@@ -125,13 +128,14 @@ def list_transactions(
         account.id: account_display_name(account)
         for account in db.query(models.InvestecAccount).filter(models.InvestecAccount.user_id == user_id).all()
     }
+    hidden_duplicates = hidden_duplicate_ids(db, transactions)
     rows = []
     for txn in transactions:
         links = get_links_for_transaction(db, user_id, txn.id)
         splits = [serialize_split(row) for row in splits_by_txn.get(txn.id, [])]
         funded_name = account_names.get(getattr(txn, "funded_by_manual_account_id", None))
         investec_funded_name = investec_names.get(getattr(txn, "funded_by_investec_account_id", None))
-        rows.append(transaction_payload(txn, links, splits, funded_name, investec_funded_name))
+        rows.append(transaction_payload(txn, links, splits, funded_name, investec_funded_name, hidden_duplicates))
     hidden_count = count_hidden_transactions(
         db,
         user_id,
@@ -216,7 +220,9 @@ def payload_for_transaction(db: Session, user_id: int, txn: models.BankTransacti
         )
         if investec_account:
             investec_funded_name = account_display_name(investec_account)
-    return transaction_payload(txn, links, splits, funded_name, investec_funded_name)
+    return transaction_payload(
+        txn, links, splits, funded_name, investec_funded_name, hidden_duplicate_ids(db, [txn])
+    )
 
 
 def get_transaction(db: Session, user_id: int, transaction_id: int) -> dict:

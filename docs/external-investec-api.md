@@ -90,7 +90,35 @@ These endpoints ingest Investec data into BudgetHQ. They are separate from the l
 
 `POST /sync` enforces a 60-second per-user cooldown and a single-flight lock. A second call inside that window returns `429` with `Retry-After` and does not call Investec.
 
-Without a date range, sync uses the normal recent window (`last_synced` minus 1 day, or 180 days on first sync). `from_date`/`to_date` (`YYYY-MM-DD`) or `months` (1–12) fetch that range for backfills. Invalid, reversed, future, or longer-than-12-month ranges return `400`. Each account result includes `new_transactions`, `categorized`, and `skipped_collisions`.
+Without a date range, sync uses the normal recent window (`last_synced` minus 7 days, or 180 days on first sync). `from_date`/`to_date` (`YYYY-MM-DD`) or `months` (1–12) fetch that range for backfills. Invalid, reversed, future, or longer-than-12-month ranges return `400`. Each account result includes `new_transactions`, `categorized`, and `skipped_collisions`.
+
+### Re-issued transactions
+
+Investec sometimes re-issues a transaction with a new id, date or description. Sync matches on Investec's id, amount, direction, dates, posted order and running balance, and never on the description. `INVESTEC_SYNC_MERGE_MODE` controls what happens when exactly one stored row fits:
+
+- `log_only` (default): logs the match and still inserts the new row, so duplicates remain possible.
+- `apply`: updates the stored row. Category, notes, links and the hidden flag are kept.
+
+If several stored rows fit, sync never picks one. It logs a warning.
+
+### Reconciliation
+
+```
+GET /api/external/investec/reconcile?account_id=1&from_date=2026-11-01&to_date=2026-12-31
+```
+
+Works with the read-only key and writes nothing. `account_id` is the BudgetHQ account id. The range can't exceed 12 months or end in the future.
+
+| Field | Meaning |
+|-------|---------|
+| `in_sync` | Nothing is missing and nothing is extra |
+| `feed_count`, `db_count` | Posted transactions at Investec, and visible ones in BudgetHQ |
+| `missing_from_budgethq` | In the feed but not stored, or only stored as hidden |
+| `extra_in_budgethq` | Visible in BudgetHQ but not in the feed, usually a duplicate |
+| `running_balance_mismatches` | Matched rows whose stored running balance differs. Doesn't affect `in_sync` |
+| `hidden_duplicate_pairs` | A visible row, its hidden duplicate, and `final_id_held_by`: `visible`, `hidden` or `null` |
+| `ambiguous_matches` | Feed rows with several possible stored rows |
+| `latest_balance_match` | Newest stored running balance against the live balance. `null` unless the range ends today |
 
 ---
 

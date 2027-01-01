@@ -38,7 +38,7 @@ from ..transaction_links import (
     delete_transaction_link,
     get_links_for_transaction,
 )
-from ..transaction_mutations import set_transaction_category, set_transaction_funding, set_transaction_hidden
+from ..transaction_mutations import clear_duplicate_warning, set_transaction_category, set_transaction_funding, set_transaction_hidden
 from ..transaction_query import build_transactions_query
 
 router = APIRouter(prefix="/external", tags=["external"])
@@ -414,6 +414,17 @@ async def patch_external_transaction_hidden(
     if not isinstance(hidden, bool):
         raise HTTPException(status_code=400, detail="hidden must be true or false")
     set_transaction_hidden(db, current_user.id, transaction_id, hidden)
+    return await _serialized_after_mutation(db, current_user.id, transaction_id)
+
+
+@router.delete("/transactions/{transaction_id}/duplicate-warning")
+async def delete_external_duplicate_warning(
+    transaction_id: int,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    """Mark this row as a genuine transaction, not a second copy."""
+    clear_duplicate_warning(db, current_user.id, transaction_id)
     return await _serialized_after_mutation(db, current_user.id, transaction_id)
 
 

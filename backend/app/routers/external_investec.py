@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from .. import auth, database, models
 from ..investec_movement_text import normalize_amount, render_bubble
+from ..investec_reconcile import reconcile_account
 from ..investec_service import InvestecService
 from ..investec_sync import sync_status_for_user, sync_user_transactions_now
 from ..telegram_connection import telegram_failure_text
@@ -164,6 +165,18 @@ async def external_sync_status(
     db: Session = Depends(database.get_db),
 ):
     return sync_status_for_user(db, current_user.id)
+
+
+@router.get("/reconcile")
+def reconcile_investec_account(
+    account_id: int = Query(..., description="BudgetHQ account id"),
+    from_date: str = Query(...),
+    to_date: str = Query(...),
+    current_user: models.User = Depends(auth.get_user_from_external_api_key),
+    db: Session = Depends(database.get_db),
+):
+    """Compare stored transactions with the live Investec feed. Writes nothing."""
+    return reconcile_account(db, current_user, account_id, from_date, to_date)
 
 
 @router.get("/accounts")

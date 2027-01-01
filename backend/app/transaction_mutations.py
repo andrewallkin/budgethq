@@ -50,6 +50,32 @@ def set_transaction_hidden(db, user_id: int, transaction_id: int, hidden: bool):
     return txn
 
 
+def clear_duplicate_warning(db, user_id: int, transaction_id: int):
+    txn = _get_owned_transaction(db, user_id, transaction_id)
+    txn.possible_duplicate_of_id = None
+    db.commit()
+    db.refresh(txn)
+    return txn
+
+
+def open_duplicate_warning(txn, hidden_ids: set[int]) -> int | None:
+    """The other copy's id, while both copies are still visible."""
+    other = getattr(txn, "possible_duplicate_of_id", None)
+    if other is None or txn.hidden or other in hidden_ids:
+        return None
+    return other
+
+
+def hidden_duplicate_ids(db, transactions) -> set[int]:
+    ids = {txn.possible_duplicate_of_id for txn in transactions if getattr(txn, "possible_duplicate_of_id", None)}
+    if not ids:
+        return set()
+    rows = db.query(models.BankTransaction.id).filter(
+        models.BankTransaction.id.in_(ids), models.BankTransaction.hidden.is_(True)
+    )
+    return {row[0] for row in rows}
+
+
 def _linked_total_for_debit(db, debit_id: int) -> float:
     rows = (
         db.query(models.TransactionLink)
