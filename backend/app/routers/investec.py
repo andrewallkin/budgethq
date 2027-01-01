@@ -22,13 +22,13 @@ from ..investec_service import InvestecService
 from ..transaction_categorizer import TransactionCategorizer
 from ..investec_sync import _sync_user_accounts, _sync_account_transactions
 from ..logging_utils import redact_description
-from ..transaction_budget_summary import build_budget_comparison
 from ..transaction_categories import VALID_TRANSACTION_CATEGORIES, is_valid_category
 from ..transaction_mutations import (
     clear_duplicate_warning,
     hidden_duplicate_ids,
     open_duplicate_warning,
     reject_funding_fields,
+    set_period_override,
     set_transaction_category,
     set_transaction_hidden,
     set_waiting_for_cover,
@@ -871,15 +871,12 @@ async def export_transactions_pdf(
         for txn in transactions
     ]
 
-    budget_summary = build_budget_comparison(db, current_user.id, transactions)
-
     pdf_bytes = build_transactions_pdf(
         from_date=from_date,
         to_date=to_date,
         account_names=[account_display_name(account) for account in accounts],
         include_transfers=include_transfers,
         transactions=rows,
-        budget_summary=budget_summary,
     )
 
     filename = f"transactions_{from_date}_to_{to_date}.pdf"
@@ -1172,16 +1169,7 @@ async def update_transaction(
         )
 
     if "budget_period_override" in provided_fields:
-        txn = db.query(models.BankTransaction).filter(
-            models.BankTransaction.id == transaction_id,
-            models.BankTransaction.user_id == current_user.id,
-        ).first()
-        if txn:
-            override = update.budget_period_override or None
-            if override and (len(override) != 7 or override[4] != "-"):
-                raise HTTPException(status_code=400, detail="budget_period_override must be YYYY-MM")
-            txn.budget_period_override = override
-            db.commit()
+        set_period_override(db, current_user, transaction_id, update.budget_period_override)
 
     if "note" in provided_fields:
         txn = db.query(models.BankTransaction).filter(

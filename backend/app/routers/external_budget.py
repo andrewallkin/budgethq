@@ -13,8 +13,9 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from .. import auth, database, models
+from ..budget_figures import period_figures, safe_to_spend
 from ..budget_period import get_current_period_for_user
-from ..budget_plans import load_resolved_plan, start_day_for_user
+from ..budget_plans import load_resolved_plan
 from ..external_transactions import (
     get_transaction,
     list_transactions,
@@ -24,7 +25,6 @@ from ..external_transactions import (
 )
 from ..payslip_budget import monthly_budget_income_for_user
 from ..rule_application import apply_rules_to_history
-from ..transaction_budget_summary import build_budget_comparison
 from ..transaction_categories import (
     BUDGET_LINKABLE_CATEGORIES,
     CATEGORY_DESCRIPTIONS,
@@ -40,11 +40,11 @@ from ..transaction_links import (
 )
 from ..transaction_mutations import (
     clear_duplicate_warning,
+    set_period_override,
     set_transaction_category,
     set_transaction_hidden,
     set_waiting_for_cover,
 )
-from ..transaction_query import build_transactions_query
 
 router = APIRouter(prefix="/external", tags=["external"])
 
@@ -156,8 +156,7 @@ async def get_external_budget_comparison(
     current_user: models.User = Depends(auth.get_user_from_external_api_key),
     db: Session = Depends(database.get_db),
 ):
-    start_day = start_day_for_user(current_user)
-
+    """Budget, Extra money in, Spent and Left to spend for one period."""
     if period:
         try:
             year, month = (int(p) for p in period.split("-"))
@@ -165,81 +164,10 @@ async def get_external_budget_comparison(
             raise HTTPException(status_code=400, detail="period must be YYYY-MM") from None
         if not (2000 <= year <= 2100 and 1 <= month <= 12):
             raise HTTPException(status_code=400, detail="period must be YYYY-MM")
-        from ..budget_period import resolve_period_dates
-
-        from_date, to_date = resolve_period_dates(db, current_user, year, month)
     else:
-        from_date, to_date, year, month = get_current_period_for_user(db, current_user, date.today())
+        _, _, year, month = get_current_period_for_user(db, current_user, date.today())
 
-    transactions = build_transactions_query(
-        db, current_user.id, from_date=from_date.isoformat(), to_date=to_date.isoformat()
-    ).all()
-    from ..budget_period import apply_period_overrides, load_transactions_overridden_into_period, period_key_for
-
-    period_key = period_key_for(year, month)
-    transactions = apply_period_overrides(
-        transactions,
-        period_key,
-        load_transactions_overridden_into_period(db, current_user.id, period_key),
-    )
-    summary = build_budget_comparison(
-        db,
-        current_user.id,
-        transactions,
-        year=to_date.year,
-        month=to_date.month,
-    )
-
-    rows = [] if summary is None else [
-        {
-            "category_key": r.category_key,
-            "label": r.label,
-            "budgeted": r.budgeted,
-            "actual": r.actual,
-            "remaining": r.remaining,
-        }
-        for r in summary.rows
-    ]
-    zeros = {"budgeted": 0.0, "spent": 0.0, "remaining": 0.0}
-    refund_zeros = {
-        "unlinked_refund_total": 0.0,
-        "unlinked_reimbursement_total": 0.0,
-        "linked_offset_total": 0.0,
-        "linked_refund_reimbursement_offset_total": 0.0,
-        "linked_savings_funding_total": 0.0,
-        "linked_pass_through_total": 0.0,
-        "goal_save_funded_total": 0.0,
-    }
-    totals = zeros if summary is None else {
-        "budgeted": summary.total_budgeted,
-        "spent": summary.total_spent,
-        "remaining": summary.remaining,
-    }
-    refunds = refund_zeros if summary is None else {
-        "unlinked_refund_total": summary.unlinked_refund_total,
-        "unlinked_reimbursement_total": summary.unlinked_reimbursement_total,
-        "linked_offset_total": summary.linked_offset_total,
-        "linked_refund_reimbursement_offset_total": summary.linked_refund_reimbursement_offset_total,
-        "linked_savings_funding_total": summary.linked_savings_funding_total,
-        "linked_pass_through_total": summary.linked_pass_through_total,
-        "goal_save_funded_total": summary.goal_save_funded_total,
-    }
-    empty_tiers = {
-        "fixed": {"budgeted": 0.0, "spent": 0.0, "remaining": 0.0, "rows": []},
-        "disposable": {"budgeted": 0.0, "spent": 0.0, "remaining": 0.0, "rows": []},
-    }
-    return {
-        "period": {
-            "year": to_date.year,
-            "month": to_date.month,
-            "from_date": from_date.isoformat(),
-            "to_date": to_date.isoformat(),
-        },
-        "rows": rows,
-        "totals": totals,
-        "refunds": refunds,
-        "tiers": empty_tiers if summary is None else summary.tiers,
-    }
+    return period_figures(db, current_user, year, month)
 
 
 @router.get("/budget-transactions/docs", response_class=PlainTextResponse)
@@ -580,24 +508,7 @@ async def patch_external_transaction_period(
     current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
     db: Session = Depends(database.get_db),
 ):
-    txn = (
-        db.query(models.BankTransaction)
-        .filter(
-            models.BankTransaction.id == transaction_id,
-            models.BankTransaction.user_id == current_user.id,
-        )
-        .first()
-    )
-    if not txn:
-        raise HTTPException(status_code=404, detail="Transaction not found")
-    override = (body or {}).get("budget_period_override")
-    if override in ("", None):
-        txn.budget_period_override = None
-    else:
-        if len(str(override)) != 7 or str(override)[4] != "-":
-            raise HTTPException(status_code=400, detail="budget_period_override must be YYYY-MM")
-        txn.budget_period_override = str(override)
-    db.commit()
+    set_period_override(db, current_user, transaction_id, (body or {}).get("budget_period_override"))
     return await _serialized_after_mutation(db, current_user.id, transaction_id)
 
 
@@ -656,31 +567,7 @@ async def get_external_safe_to_spend(
     current_user: models.User = Depends(auth.get_user_from_external_api_key),
     db: Session = Depends(database.get_db),
 ):
-    from ..pending_transactions import list_pending_annotations
-    from ..transaction_budget_summary import build_safe_to_spend
-
-    from_date, to_date, year, month = get_current_period_for_user(db, current_user, date.today())
-    from ..budget_period import apply_period_overrides, load_transactions_overridden_into_period, period_key_for
-
-    transactions = build_transactions_query(
-        db, current_user.id, from_date=from_date.isoformat(), to_date=to_date.isoformat()
-    ).all()
-    period_key = period_key_for(year, month)
-    transactions = apply_period_overrides(
-        transactions,
-        period_key,
-        load_transactions_overridden_into_period(db, current_user.id, period_key),
-    )
-    pending_rows = []
-    for item in list_pending_annotations(db, current_user.id, include_dismissed=False):
-        if item.get("transaction_id"):
-            txn = db.query(models.BankTransaction).filter(models.BankTransaction.id == item["transaction_id"]).first()
-            if txn:
-                pending_rows.append(txn)
-    payload = build_safe_to_spend(db, current_user.id, transactions, pending_rows, year, month)
-    payload["days_left_in_period"] = max(0, (to_date - date.today()).days)
-    payload["period"] = {"from_date": from_date.isoformat(), "to_date": to_date.isoformat(), "year": year, "month": month}
-    return payload
+    return safe_to_spend(db, current_user)
 
 
 @router.get("/rules")

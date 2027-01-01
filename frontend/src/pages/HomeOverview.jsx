@@ -26,6 +26,8 @@ const emptyOverview = {
         totalNeeds: 0,
         totalWants: 0,
         totalSavings: 0,
+        excludedTotal: 0,
+        spendingBudget: null,
         remaining: 0,
         periodLabel: null,
         payslipNet: null,
@@ -102,6 +104,7 @@ export default function HomeOverview() {
                 manualAccountsData,
                 transactionsData,
                 safeToSpendData,
+                comparisonData,
             ] = await Promise.all([
                 safeGet('/api/budget/default_user'),
                 safeGet('/api/budget/period/current'),
@@ -113,6 +116,7 @@ export default function HomeOverview() {
                 safeGet('/api/manual-accounts'),
                 safeGet('/api/investec/transactions?limit=8'),
                 safeGet('/api/budget/safe-to-spend'),
+                safeGet('/api/budget/comparison'),
             ])
 
             const needs = budgetData?.needs || []
@@ -122,6 +126,7 @@ export default function HomeOverview() {
             const totalNeeds = sumAmounts(needs)
             const totalWants = sumAmounts(wants)
             const totalSavings = sumAmounts(savings)
+            const excludedTotal = sumAmounts([...needs, ...wants, ...savings].filter((item) => item.excluded))
             const remaining = netIncome - totalNeeds - totalWants - totalSavings
 
             const grossSalary =
@@ -169,7 +174,7 @@ export default function HomeOverview() {
                 emergencyData?.target_type === 'custom'
                     ? emergencyData?.target_value ?? null
                     : emergencyData?.target_months
-                        ? totalNeeds * emergencyData.target_months
+                        ? sumAmounts(needs.filter((item) => !item.excluded)) * emergencyData.target_months
                         : emergencyData?.target_value ?? null
             const progress = targetValue > 0 ? (currentFund / targetValue) * 100 : null
 
@@ -188,6 +193,8 @@ export default function HomeOverview() {
                     totalNeeds,
                     totalWants,
                     totalSavings,
+                    excludedTotal,
+                    spendingBudget: comparisonData?.budget ?? null,
                     remaining,
                     periodLabel,
                     payslipNet: Number.isFinite(payslipNet) ? payslipNet : null,
@@ -347,7 +354,7 @@ export default function HomeOverview() {
                         <BlurredValue>{formatCurrency(overview.safeToSpend.safe_to_spend)}</BlurredValue>
                     </p>
                     <p className="mt-2 text-sm text-[var(--paper-muted)]">
-                        Disposable budget minus posted and pending spend. This figure never uses the Daily available balance or overdraft.
+                        Disposable budget plus extra money in, minus spending and pending card holds. Your bank balance and overdraft are never used.
                     </p>
                 </PaperCard>
             ) : null}
@@ -373,6 +380,15 @@ export default function HomeOverview() {
                                     display={<BlurredValue>{formatCompactCurrency(row.amount)}</BlurredValue>}
                                 />
                             ))}
+                            {overview.budget.spendingBudget != null ? (
+                                <MetaRow
+                                    label="Budget for spending"
+                                    hint={overview.budget.excludedTotal > 0
+                                        ? <>Leaves out <BlurredValue>{formatCurrency(overview.budget.excludedTotal)}</BlurredValue> of excluded lines, which are counted above</>
+                                        : null}
+                                    value={<BlurredValue>{formatCurrency(overview.budget.spendingBudget)}</BlurredValue>}
+                                />
+                            ) : null}
                         </div>
                     ) : (
                         <p className="mt-6 text-sm text-[var(--paper-muted)]">Add a budget to see how net pay is split.</p>

@@ -8,17 +8,7 @@ from fastapi import HTTPException
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from app import models, transaction_mutations, transaction_query
-from app.transaction_budget_summary import compute_actual_spending
 from sqlalchemy.orm import Query
-
-
-class _Txn:
-    def __init__(self, amount=-100.0, category="groceries", txn_type="DEBIT", hidden=False, corrected=False):
-        self.amount = amount
-        self.category = category
-        self.transaction_type = txn_type
-        self.hidden = hidden
-        self.user_corrected = corrected
 
 
 def _real_query_db():
@@ -26,11 +16,6 @@ def _real_query_db():
     db = MagicMock()
     db.query.return_value = Query(models.BankTransaction, MagicMock())
     return db
-
-
-def test_actual_spending_skips_hidden_rows():
-    totals = compute_actual_spending([_Txn(), _Txn(hidden=True)])
-    assert totals["groceries"] == 100.0
 
 
 def test_query_builder_filters_hidden_by_default():

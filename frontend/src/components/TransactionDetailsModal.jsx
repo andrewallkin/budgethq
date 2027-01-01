@@ -128,15 +128,17 @@ export default function TransactionDetailsModal({
                 disableClose={showLinkPicker}
                 footer={
                     <>
-                        <button
-                            type="button"
-                            onClick={() => onDelete(transaction)}
-                            disabled={deletingId === transaction.id}
-                            className={paperBtnDanger}
-                        >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                            {deletingId === transaction.id ? 'Deleting…' : 'Delete'}
-                        </button>
+                        {onDelete ? (
+                            <button
+                                type="button"
+                                onClick={() => onDelete(transaction)}
+                                disabled={deletingId === transaction.id}
+                                className={paperBtnDanger}
+                            >
+                                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                                {deletingId === transaction.id ? 'Deleting…' : 'Delete'}
+                            </button>
+                        ) : null}
                         <button
                             type="button"
                             onClick={handleToggleHidden}

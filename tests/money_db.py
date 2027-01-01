@@ -103,3 +103,66 @@ class MoneyDb:
 
 def as_date(value: str) -> date:
     return date.fromisoformat(value)
+
+
+def january(money: MoneyDb) -> dict:
+    """Issue #126's worked example: 2027-01 as it stood on 31 Dec 2026."""
+    fixed = {"allocation_tier": "fixed"}
+    money.plan(
+        2027,
+        1,
+        ("loan_repayment", 4000.0, {**fixed, "name": "VF - TFSA diverted", "type": "savings"}),
+        ("loan_repayment", 1000.0, {**fixed, "name": "VF - extra"}),
+        ("loan_repayment", 3100.0, {**fixed, "name": "VF - Debit Order"}),
+        ("savings", 5200.0, {**fixed, "name": "Sygnia", "type": "savings"}),
+        ("bills", 700.0, {**fixed, "name": "VF - Interest"}),
+        ("bills", 8677.78, {**fixed, "name": "Rent"}),
+        ("donations", 500.0, {**fixed, "name": "SPCA Donation"}),
+        ("subscriptions", 1000.0, {**fixed, "name": "Subscriptions"}),
+        ("household_home", 2000.0, {"name": "Cleaning"}),
+        ("groceries", 6000.0, {"name": "Food"}),
+        ("dining_takeaways", 9125.0, {"name": "Fun", "type": "wants"}),
+        ("savings", 10700.0, {"name": "GoalSaves", "type": "savings", "excluded": True}),
+        period_start_date=date(2026, 12, 20),
+        period_end_date=date(2027, 1, 19),
+    )
+    rows = {
+        "ski": money.debit(5700.0, "travel_accommodation", day="2026-12-22", id=1410),
+        "ski_credit": money.credit(5700.0, "reimbursements", day="2026-12-22", id=1411),
+        "gift": money.credit(20500.0, "other_income", day="2026-12-22", id=1412),
+        "gift_2": money.credit(500.0, "other_income", day="2026-12-22", id=1413),
+        "sweep_in": money.credit(5000.0, "transfers", day="2026-12-21", id=1404),
+        "loan_extra": money.debit(5000.0, "loan_repayment", day="2026-12-21", id=1405),
+        "loan_extra_in": money.credit(5000.0, "transfers", day="2026-12-21", account=money.loan, id=1407),
+        "loan_gift": money.debit(21000.0, "loan_repayment", day="2026-12-22", id=1415),
+        "loan_gift_in": money.credit(21000.0, "transfers", day="2026-12-22", account=money.loan, id=1416),
+        "bills": money.debit(2894.53, "bills", day="2026-12-28"),
+        "luno": money.debit(200.0, "subscriptions", day="2026-12-23", id=1420),
+        "cleaning_in": money.credit(900.0, "transfers", day="2026-12-30", id=1473),
+        "cleaning": money.debit(1575.0, "household_home", day="2026-12-30", id=1477),
+        "payout": money.credit(675.0, "transfers", day="2026-12-30", id=1482),
+        "food": money.debit(3009.39, "groceries", day="2026-12-27"),
+        "dining": money.debit(2000.0, "dining_takeaways", day="2026-12-29"),
+    }
+    money.cover(rows["ski_credit"], rows["ski"], 5700.0)
+    money.cover(rows["gift"], rows["loan_gift"], 20500.0, "pass_through")
+    money.cover(rows["gift_2"], rows["loan_gift"], 500.0, "pass_through")
+    money.cover(rows["payout"], rows["cleaning"], 675.0)
+    for name, key, amount in (("cafe", "hold-1", 190.0), ("cafe_2", "hold-2", 100.0)):
+        rows[name] = pending(money, key, amount, "dining_takeaways")
+    return rows
+
+
+def pending(money: MoneyDb, key: str, amount: float, category=None, **fields):
+    money.add(
+        models.PendingTransactionAnnotation(
+            user_id=money.user.id,
+            account_id=money.daily.id,
+            pending_key=key,
+            transaction_date=datetime(2026, 12, 31),
+            category=category,
+            status="pending",
+            **fields,
+        )
+    )
+    return money.debit(amount, category, day="2026-12-31", status="PENDING", investec_uuid=f"pending:{key}", **fields)

@@ -1,7 +1,11 @@
 """Shared transaction mutation logic used by the UI router and the external API."""
+import re
+
 from fastapi import HTTPException
 
 from . import models
+from .budget_period import period_key_for, resolve_period_dates
+from .frozen_periods import FIRST_LIVE_PERIOD
 from .transaction_categories import is_valid_category
 from .transaction_links import get_links_for_transaction, uncovered_amount
 from .transaction_query import daily_account_ids
@@ -113,6 +117,26 @@ def set_waiting_for_cover(db, user_id: int, transaction_id: int, waiting: bool, 
             annotation.waiting_for_cover_note = txn.waiting_for_cover_note
     db.commit()
     db.refresh(txn)
+    return txn
+
+
+def set_period_override(db, user, transaction_id: int, override):
+    """Move a transaction to another budget period, or back to its own with None."""
+    txn = _get_owned_transaction(db, user.id, transaction_id)
+    override = str(override) if override else None
+    if override and not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", override):
+        raise HTTPException(status_code=400, detail="budget_period_override must be YYYY-MM")
+    if override == (txn.budget_period_override or None):
+        return txn
+    # A saved period can't lose or gain a row, or it would count twice or not at all.
+    first_live = period_key_for(*FIRST_LIVE_PERIOD)
+    live_from = resolve_period_dates(db, user, *FIRST_LIVE_PERIOD)[0]
+    dated_before = txn.transaction_date is not None and txn.transaction_date.date() < live_from
+    for period in (txn.budget_period_override, override):
+        if period < first_live if period else dated_before:
+            raise HTTPException(status_code=400, detail=f"Budget periods before {first_live} are saved and can't change")
+    txn.budget_period_override = override
+    db.commit()
     return txn
 
 
