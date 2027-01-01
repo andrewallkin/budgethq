@@ -117,7 +117,8 @@ def build_transactions_query(
             )
         )
 
-    return query.order_by(models.BankTransaction.transaction_date.desc())
+    # Many rows share a date. Without the id, pages could repeat or skip some of them.
+    return query.order_by(models.BankTransaction.transaction_date.desc(), models.BankTransaction.id.desc())
 
 
 def count_hidden_transactions(
