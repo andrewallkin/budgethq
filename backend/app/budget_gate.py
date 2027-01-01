@@ -17,7 +17,7 @@ from .budget_period import adjacent_period
 from .frozen_periods import FIRST_LIVE_PERIOD
 from .legacy_budget_figures import LegacyPeriod, api_comparison, user_ids_with_transactions
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("alembic.budget_gate")  # Shown in the deploy log
 ONE_CENT = 0.0151  # each side is rounded to the cent
 
 _ACCOUNTS = sa.table(

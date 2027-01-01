@@ -15,7 +15,7 @@ from .legacy_budget_figures import LegacyPeriod, user_ids_with_transactions
 from .money_model_log import delete_row, update_row
 from .own_account_moves import live_check, plan_changes
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("alembic.loan_payments")  # Shown in the deploy log
 REVISION = "061_loan_payments"
 CENT = 0.011
 
