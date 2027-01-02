@@ -107,7 +107,9 @@ export default function HiddenTransactionsReview({ open, onClose, onChanged, onO
                                     <button
                                         type="button"
                                         className={paperBtnGhost}
-                                        onClick={() => onOpenTransaction?.(txn.possible_duplicate_of_id)}
+                                        onClick={() =>
+                                            onOpenTransaction?.(txn.duplicate_of_id ?? txn.possible_duplicate_of_id)
+                                        }
                                     >
                                         View other
                                     </button>
