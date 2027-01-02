@@ -93,7 +93,13 @@ test('a saved period shows its label and no safe to spend', async () => {
     expect(screen.getByText(money(555.55))).toBeTruthy()
     expect(screen.queryByRole('region', { name: 'Safe to spend' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Edit period dates' })).toBeNull()
+    expect(screen.getByText('20 Nov – 19 Dec 2026')).toBeTruthy()
     expect(calls('/api/budget/safe-to-spend')).toBe(before)
+})
+
+test('shows the period caption under the switcher on the current period', async () => {
+    show()
+    expect(await screen.findByText('20 Dec – 19 Jan')).toBeTruthy()
 })
 
 test('editing a transaction from a category refreshes the figures', async () => {

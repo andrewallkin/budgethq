@@ -19,7 +19,11 @@ export function readAccountLocalMeta() {
 }
 
 function writeAccountLocalMeta(meta) {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(meta))
+    try {
+        window.localStorage?.setItem?.(STORAGE_KEY, JSON.stringify(meta))
+    } catch {
+        // ignore incomplete Storage in tests
+    }
 }
 
 export function isInvestecEmergencyCleared(accountId) {

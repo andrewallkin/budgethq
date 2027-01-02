@@ -583,7 +583,7 @@ export default function BudgetDashboard() {
                             key={tab.id}
                             type="button"
                             onClick={() => setActiveTab(tab.id)}
-                            className={`flex min-h-[48px] flex-1 cursor-pointer flex-col items-start justify-center rounded-md px-4 py-2 text-left transition-colors ${
+                            className={`flex min-h-[48px] min-w-0 flex-1 cursor-pointer flex-col items-start justify-center rounded-md px-2 py-2 text-left transition-colors sm:px-4 ${
                                 activeTab === tab.id
                                     ? 'bg-[var(--paper-card)] text-[var(--paper-ink)] shadow-sm'
                                     : 'text-[var(--paper-muted)] hover:text-[var(--paper-ink)]'
@@ -875,7 +875,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                         <button
                             type="button"
                             aria-label={`Reorder ${item.name} — drag, or press ArrowUp / ArrowDown`}
-                            className="cursor-grab rounded-md p-1 outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40"
+                            className="inline-flex min-h-[44px] min-w-[44px] cursor-grab items-center justify-center rounded-md p-1 outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40 lg:min-h-0 lg:min-w-0"
                             draggable
                             onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; handleDragStart(index) }}
                             onDragEnd={handleDragEnd}
@@ -893,7 +893,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                     value={item.name}
                     readOnly={readOnly}
                     onChange={(e) => onUpdate(index, 'name', e.target.value)}
-                    className="min-w-0 flex-1 rounded-md border-none bg-transparent px-0 py-1 text-sm font-medium text-[var(--paper-ink)] outline-none transition-all focus:ring-2 focus:ring-[var(--paper-accent)]/20 sm:text-base read-only:cursor-default"
+                    className="min-w-0 flex-1 rounded-md border-none bg-transparent px-0 py-1 text-base font-medium text-[var(--paper-ink)] outline-none transition-all focus:ring-2 focus:ring-[var(--paper-accent)]/20 read-only:cursor-default lg:text-sm"
                 />
                 <QuietMenu
                     value={item.transaction_category || 'uncategorized'}
@@ -921,7 +921,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                         onChange={(e) => onUpdate(index, 'amount', sanitizeAmount(e.target.value))}
                         onFocus={(e) => e.target.select()}
                         onKeyDown={amountKeyDown()}
-                        className="w-full min-w-0 border-none bg-transparent py-1 text-right text-sm tabular-nums text-[var(--paper-ink)] outline-none sm:text-base read-only:cursor-default"
+                        className="w-full min-w-0 border-none bg-transparent py-1 text-right text-base tabular-nums text-[var(--paper-ink)] outline-none read-only:cursor-default lg:text-sm"
                     />
                 </BlurredValue>
                 <span className="w-8 shrink-0 text-right text-xs text-[var(--paper-muted)]">/mo</span>
@@ -937,7 +937,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                         type="button"
                         onClick={() => onUpdate(index, 'excluded', !isExcluded)}
                         title="Exclude from Budget Analysis (transaction comparison)"
-                        className={`cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-colors sm:opacity-0 sm:group-hover:opacity-100 ${isExcluded ? 'text-[var(--paper-accent)]' : 'hover:text-[var(--paper-ink)]'}`}
+                        className={`inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-md p-2 text-[var(--paper-muted)] transition-colors sm:opacity-0 sm:group-hover:opacity-100 lg:min-h-0 lg:min-w-0 ${isExcluded ? 'text-[var(--paper-accent)]' : 'hover:text-[var(--paper-ink)]'}`}
                     >
                         <BarChart2 className="h-4 w-4" />
                     </button>
@@ -950,7 +950,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                             disabled={index === 0}
                             title={`Move ${item.name} up`}
                             aria-label={`Move ${item.name} up`}
-                            className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--paper-muted)] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 sm:group-hover:disabled:opacity-40"
+                            className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-md p-2 text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--paper-muted)] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 sm:group-hover:disabled:opacity-40 lg:min-h-0 lg:min-w-0"
                         >
                             <ArrowUp className="h-4 w-4" />
                         </button>
@@ -960,7 +960,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                             disabled={index === items.length - 1}
                             title={`Move ${item.name} down`}
                             aria-label={`Move ${item.name} down`}
-                            className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--paper-muted)] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 sm:group-hover:disabled:opacity-40"
+                            className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-md p-2 text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--paper-muted)] sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 sm:group-hover:disabled:opacity-40 lg:min-h-0 lg:min-w-0"
                         >
                             <ArrowDown className="h-4 w-4" />
                         </button>
@@ -970,7 +970,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                     <button
                         type="button"
                         onClick={() => onRemove(index)}
-                        className="cursor-pointer rounded-md p-2 text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-brick)] sm:opacity-0 sm:group-hover:opacity-100"
+                        className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-md p-2 text-[var(--paper-muted)] transition-colors hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-brick)] sm:opacity-0 sm:group-hover:opacity-100 lg:min-h-0 lg:min-w-0"
                         aria-label="Delete item"
                     >
                         <Trash2 className="h-4 w-4" />
@@ -1016,7 +1016,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                         onChange={(e) => setNewAmount(sanitizeAmount(e.target.value))}
                         onKeyDown={amountKeyDown(() => handleAdd())}
                         onFocus={(e) => e.target.select()}
-                        className="w-full border-none bg-transparent py-1 text-right text-sm tabular-nums text-[var(--paper-ink)] outline-none"
+                        className="w-full border-none bg-transparent py-1 text-right text-base tabular-nums text-[var(--paper-ink)] outline-none lg:text-sm"
                     />
                 </BlurredValue>
                 <button type="button" onClick={handleAdd} className={btnPrimary}>

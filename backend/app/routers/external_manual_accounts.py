@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from .. import auth, database, models
-from ..account_types import account_type, validated
+from ..account_types import SAVINGS, account_type, validated
 from ..utils import get_sast_now
 
 router = APIRouter(prefix="/external/manual-accounts", tags=["external"])
@@ -61,6 +61,7 @@ class ExternalManualAccountCreate(BaseModel):
 class ExternalManualAccountUpdate(BaseModel):
     balance: float | None = None
     account_type: str | None = None
+    is_emergency_savings: bool | None = None
 
 
 @router.get("")
@@ -136,12 +137,19 @@ async def update_external_manual_account(
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
-    if data.balance is None and data.account_type is None:
-        raise HTTPException(status_code=400, detail="Provide balance or account_type")
+    if data.balance is None and data.account_type is None and data.is_emergency_savings is None:
+        raise HTTPException(status_code=400, detail="Provide balance, account_type or is_emergency_savings")
     if data.account_type is not None:
         account.account_type = validated(data.account_type)
+    if data.is_emergency_savings is not None:
+        account.is_emergency_savings = data.is_emergency_savings
     if data.balance is not None:
         account.balance = data.balance
+    if account.is_emergency_savings and account_type(account) != SAVINGS:
+        raise HTTPException(
+            status_code=400,
+            detail="Emergency fund must be a savings account. Choose Savings or Emergency fund.",
+        )
 
     db.commit()
     db.refresh(account)

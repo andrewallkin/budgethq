@@ -672,6 +672,8 @@ class BankTransaction(Base):
     # only inserts newly-seen investec_uuid rows) and excluded from budgets,
     # comparisons, and listings unless explicitly requested.
     hidden = Column(Boolean, nullable=False, server_default="false", default=False)
+    # Set when the user has triaged a hidden row (Keep hidden). Cleared on unhide.
+    hidden_reviewed_at = Column(DateTime(timezone=True), nullable=True)
     # Savings tags were replaced by covers in issue #126. Kept for one release
     # so the conversion can be undone; nothing reads them.
     funded_by_manual_account_id = Column(
@@ -1046,6 +1048,9 @@ class PendingTransactionAnnotation(Base):
     dismissed_at = Column(DateTime, nullable=True)
     transaction_date = Column(DateTime, nullable=True)
     restored_at = Column(DateTime, nullable=True)
+    held_description = Column(String, nullable=True)
+    held_amount = Column(Float, nullable=True)
+    held_transaction_type = Column(String, nullable=True)
 
 
 class TransactionSplit(Base):

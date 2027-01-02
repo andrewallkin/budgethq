@@ -30,6 +30,7 @@ test('covers part of a purchase with a Normal Savings transfer', async () => {
     const get = vi.spyOn(axios, 'get').mockResolvedValue({ data: { transactions: [credit, salary] } })
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ data: {} })
     show(debit)
+    await userEvent.click(screen.getByRole('button', { name: 'Add cover' }))
     await userEvent.click(screen.getByRole('button', { name: 'Add money in that pays for this' }))
     await userEvent.click(await screen.findByRole('button', { name: /NORMAL SAVINGS/ }))
     expect(screen.queryByText('PAYDAY')).toBeNull()
@@ -47,6 +48,7 @@ test('one credit can cover a second purchase with what is left', async () => {
     vi.spyOn(axios, 'get').mockResolvedValue({ data: { transactions: [debit, { ...debit, id: 9, description: 'PETROL', uncovered_amount: 300 }] } })
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ data: {} })
     show({ ...credit, uncovered_amount: 225, linked_debits: [{ ...cover, transaction_id: 1, description: 'LUNGI CLEANING' }] })
+    await userEvent.click(screen.getByRole('button', { name: 'Edit cover' }))
     expect(screen.getByText('not used', { exact: false })).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Choose what this pays for' }))
     await userEvent.click(await screen.findByRole('button', { name: /PETROL/ }))
@@ -57,6 +59,7 @@ test('one credit can cover a second purchase with what is left', async () => {
 test('edits an amount and shows why the server refused it', async () => {
     const patch = vi.spyOn(axios, 'patch').mockRejectedValue({ response: { data: { detail: 'Only R900.00 of the money in is left to use' } } })
     show({ ...debit, uncovered_amount: 900, linked_credits: [cover] })
+    await userEvent.click(screen.getByRole('button', { name: 'Edit cover' }))
     await userEvent.click(screen.getByRole('button', { name: 'Edit amount for NORMAL SAVINGS' }))
     await userEvent.clear(screen.getByLabelText('Amount covered'))
     await userEvent.type(screen.getByLabelText('Amount covered'), '1000')
@@ -68,6 +71,7 @@ test('edits an amount and shows why the server refused it', async () => {
 test('removes a cover only after confirmation', async () => {
     const remove = vi.spyOn(axios, 'delete').mockResolvedValue({})
     show({ ...debit, uncovered_amount: 900, linked_credits: [cover] })
+    await userEvent.click(screen.getByRole('button', { name: 'Edit cover' }))
     await userEvent.click(screen.getByRole('button', { name: 'Remove cover for NORMAL SAVINGS' }))
     expect(remove).not.toHaveBeenCalled()
     await userEvent.click(within(screen.getByRole('dialog', { name: 'Remove this cover?' })).getByRole('button', { name: 'Remove cover' }))
@@ -75,8 +79,9 @@ test('removes a cover only after confirmation', async () => {
     await waitFor(() => expect(onUpdated).toHaveBeenCalled())
 })
 
-test('salary offers no cover', () => {
+test('salary offers no cover', async () => {
     show({ ...credit, category: 'salary' })
+    await userEvent.click(screen.getByRole('button', { name: 'Add cover' }))
     expect(screen.queryByRole('button', { name: 'Choose what this pays for' })).toBeNull()
     expect(screen.getByText("Salary can't cover a purchase.")).toBeTruthy()
 })
@@ -84,13 +89,15 @@ test('salary offers no cover', () => {
 test('sets and clears the waiting marker with a note', async () => {
     const patch = vi.spyOn(axios, 'patch').mockResolvedValue({ data: {} })
     show(debit)
-    await userEvent.click(screen.getByLabelText('Waiting to be covered'))
+    await userEvent.click(screen.getByRole('button', { name: 'Waiting to be covered' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Waiting to be covered' }))
     expect(patch).toHaveBeenLastCalledWith('/api/investec/transactions/1', { waiting_for_cover: true, waiting_for_cover_note: null })
     cleanup()
     show({ ...debit, waiting_for_cover: true })
-    await userEvent.type(screen.getByLabelText('Who or what will pay'), 'Keean')
+    await userEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    await userEvent.type(await screen.findByLabelText('Who or what will pay'), 'Keean')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(patch).toHaveBeenLastCalledWith('/api/investec/transactions/1', { waiting_for_cover: true, waiting_for_cover_note: 'Keean' })
-    await userEvent.click(screen.getByLabelText('Waiting to be covered'))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Waiting to be covered' }))
     expect(patch).toHaveBeenLastCalledWith('/api/investec/transactions/1', { waiting_for_cover: false, waiting_for_cover_note: 'Keean' })
 })

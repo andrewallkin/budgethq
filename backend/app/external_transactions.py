@@ -58,6 +58,9 @@ def transaction_payload(
         "ai_category_confidence": txn.ai_category_confidence,
         "user_corrected": bool(txn.user_corrected),
         "hidden": bool(txn.hidden),
+        "hidden_reviewed_at": (
+            txn.hidden_reviewed_at.isoformat() if getattr(txn, "hidden_reviewed_at", None) else None
+        ),
         "note": getattr(txn, "note", None),
         "category_source": getattr(txn, "category_source", None),
         "applied_rule_id": getattr(txn, "applied_rule_id", None),
@@ -74,6 +77,7 @@ def transaction_payload(
         "linked_credits": linked_credits,
         "linked_debits": linked_debits,
         "possible_duplicate_of_id": open_duplicate_warning(txn, hidden_duplicates or set()),
+        "duplicate_of_id": getattr(txn, "possible_duplicate_of_id", None),
     }
 
 
@@ -91,6 +95,7 @@ def list_transactions(
     include_transfers=False,
     include_hidden=False,
     hidden_only=False,
+    hidden_unreviewed_only=False,
     include_pending=False,
     waiting_for_cover=None,
     limit=100,
@@ -106,6 +111,7 @@ def list_transactions(
         include_transfers=include_transfers,
         include_hidden=include_hidden or hidden_only,
         hidden_only=hidden_only,
+        hidden_unreviewed_only=hidden_unreviewed_only,
         include_pending=include_pending,
         status=status,
         waiting_for_cover=waiting_for_cover,

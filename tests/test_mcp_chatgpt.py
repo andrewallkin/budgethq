@@ -265,6 +265,20 @@ def test_pdf_tool_returns_the_file(owner) -> None:
     assert base64.b64decode(result["content_base64"]).startswith(b"%PDF")
 
 
+def test_note_hidden_review_and_duplicate_tools(owner) -> None:
+    txn = owner.debit(25, "groceries", hidden=True)
+    noted = external_tools.patch_transaction_note(txn.id, "Petty cash")
+    assert noted["note"] == "Petty cash"
+    kept = external_tools.review_hidden_transactions("keep_hidden", [txn.id])
+    assert kept["action"] == "keep_hidden" and kept["count"] == 1
+    original = owner.debit(30, "dining_takeaways", day="2027-01-08")
+    flagged = owner.debit(30, "dining_takeaways", day="2027-01-08")
+    flagged.possible_duplicate_of_id = original.id
+    owner.db.flush()
+    cleared = external_tools.delete_duplicate_warning(flagged.id)
+    assert cleared["possible_duplicate_of_id"] is None
+
+
 def test_rule_tool_changes_only_what_it_is_given(owner) -> None:
     rule = external_tools.post_rule("spar", "groceries", account_id=owner.daily.id, amount_min=5)
     changed = external_tools.patch_rule(rule["id"], is_active=False, clear=["account_id"])

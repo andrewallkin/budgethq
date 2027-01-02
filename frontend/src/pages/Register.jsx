@@ -3,6 +3,9 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { AuthAlert, AuthField, AuthFooter, AuthScreen, AuthSubmit } from '../components/AuthScreen'
 
+const allowAutofocus =
+    typeof window === 'undefined' || window.matchMedia('(hover: hover) and (pointer: fine)').matches
+
 export default function Register() {
     const [username, setUsername] = useState('')
     const [password, setPassword] = useState('')
@@ -53,7 +56,7 @@ export default function Register() {
                     id="username"
                     label="Username"
                     autoComplete="username"
-                    autoFocus
+                    autoFocus={allowAutofocus}
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                 />
