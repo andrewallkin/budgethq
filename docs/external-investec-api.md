@@ -103,11 +103,20 @@ If several stored rows fit, sync never picks one. It logs a warning.
 
 ### Reconciliation
 
+**Required query parameters** (no defaults — omit any of them and you get `422`):
+
+| Parameter | Format |
+|-----------|--------|
+| `account_id` | BudgetHQ Investec account id (integer) |
+| `from_date` | `YYYY-MM-DD` inclusive start |
+| `to_date` | `YYYY-MM-DD` inclusive end |
+
 ```
-GET /api/external/investec/reconcile?account_id=1&from_date=2026-11-01&to_date=2026-12-31
+curl -sS -H "X-API-Key: $BUDGETHQ_API_KEY" \
+  "$BASE/api/external/investec/reconcile?account_id=1&from_date=2026-11-01&to_date=2027-01-01"
 ```
 
-Works with the read-only key and writes nothing. `account_id` is the BudgetHQ account id. The range can't exceed 12 months or end in the future.
+Works with the read-only key and writes nothing. The range can't exceed 12 months or end in the future.
 
 | Field | Meaning |
 |-------|---------|
@@ -126,10 +135,12 @@ Works with the read-only key and writes nothing. `account_id` is the BudgetHQ ac
 
 | Method | Path | Key | Purpose |
 |--------|------|-----|---------|
-| `GET` | `/account-settings` | read-only | BudgetHQ account ids, names, `is_primary` and `account_type`. Doesn't call Investec |
-| `PATCH` | `/account-settings/{account_id}` | full-access | Body `{"account_type": "loan"}`: `transactional`, `savings` or `loan` |
+| `GET` | `/account-settings` | read-only | BudgetHQ account ids, names, `is_primary`, `is_active`, `account_type` and `is_emergency_fund_account`. Doesn't call Investec |
+| `PATCH` | `/account-settings/{account_id}` | full-access | Body fields (all optional): `account_type` (`transactional`, `savings` or `loan`), `is_emergency_fund_account` (boolean), `is_primary`, `is_active`, `reference_name` |
 
 `account_type` is `null` until the user sets it, here or on the Accounts page. Ask the user; never work it out from an account's name. Until it is set, the account isn't treated as a loan, so payments into it may not count as Loan Repayment.
+
+Setting `is_emergency_fund_account` to `true` marks that Investec savings account as the user's emergency fund (only one at a time). It must be combined with `account_type` `savings`. Setting it to `false` clears the flag on that account.
 
 Money paid into a `loan` account counts as spending. Changing a type updates the current and future periods, never saved ones. The primary account is always `transactional`.
 

@@ -414,7 +414,9 @@ curl -s "https://budgethq.andrewallkin.com/api/external/transactions?category=re
 | `amount` | Signed amount — debits are negative, credits positive |
 | `effective_amount` | Always positive. The amount left after covers: still to be covered on a debit, still unused on a credit |
 | `uncovered_amount` | Same as `effective_amount` |
+| `note` | General user note on the transaction (informational only; max 255 characters) |
 | `waiting_for_cover`, `waiting_for_cover_note` | The debit stays out of Spent until covered, and why |
+| `hidden_reviewed_at` | ISO datetime when a hidden row was triaged with Keep hidden, or `null` if still in the review queue |
 | `receiving_account_id`, `receiving_account_source` | Which of the user's accounts a debit went to, and whether that was paired (`auto`) or chosen (`user`). `user` with no id means none of them |
 | `possible_duplicate_of_id` | Another row that may be the same transaction, or `null` |
 | `transaction_category` | Investec's own type label (`CardPurchases`, `Deposits`, `FeesAndInterest`, …) — not the BudgetHQ category |
@@ -434,7 +436,8 @@ curl -s "https://budgethq.andrewallkin.com/api/external/transactions?category=re
 - `count` is the total number of matching rows **before** pagination; paginate with `limit`/`offset`.
 - Results are ordered by `transaction_date` descending (newest first), then by `id` descending. The order is the same on every request, so paging with `limit`/`offset` returns each row exactly once as long as no rows are added, removed or changed between requests.
 - Transfers are excluded by default on a general spending list. They are included automatically when you filter to a savings/non-primary account, search, or request `category=transfers`. Pass `include_transfers=false` to force exclusion, or `include_transfers=true` to force inclusion.
-- Hidden rows are excluded by default — pass `include_hidden=true` to see them, or `hidden_only=true` to audit only hidden rows. `hidden_count` is the number of hidden rows matching the same non-hidden filters.
+- Hidden rows are excluded by default — pass `include_hidden=true` to see them, or `hidden_only=true` to audit only hidden rows. Add `hidden_unreviewed_only=true` with `hidden_only` to list rows still waiting for triage.
+- `hidden_count` is the number of **unreviewed** hidden rows matching the same non-hidden filters (rows with `hidden_reviewed_at` set are excluded from this count).
 - `filters_applied` reports the effective `include_transfers`, `include_hidden`, and `include_pending` values used for the response.
 - Pending charges are stored separately from posted rows. Default lists exclude `status=PENDING` unless `include_pending=true`.
 - Splits appear as `splits[]` and `is_split`. They hold categories only.
@@ -529,6 +532,36 @@ curl -s -X PATCH "https://budgethq.andrewallkin.com/api/external/transactions/ca
 
 - Per-item results: `status: "ok"` rows carry the updated `transaction`; `status: "error"` rows carry a `detail` message. One bad id does not fail the batch.
 - Check the per-item `error` results before reporting success — partial failure is normal for stale ids.
+
+---
+
+## `PATCH /transactions/{id}/note`
+
+Set or clear the general transaction note (full-access key). Informational only — never changes budget figures, category, or covers.
+
+```bash
+curl -s -X PATCH "$BASE/api/external/transactions/1234/note" \
+  -H "Authorization: Bearer $BUDGETHQ_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"note": "Paid from Irregular Costs GoalSave"}'
+```
+
+Send `"note": null` or `""` to clear. Notes longer than 255 characters return `422`.
+
+## `PATCH /transactions/notes`
+
+Batch note updates (1–100 items): `{ "updates": [{ "id": 1234, "note": "…" }] }`. Same per-item ok/error shape as `PATCH /transactions/categories`.
+
+## `POST /transactions/hidden/review`
+
+Triage hidden rows without changing budget figures (full-access key).
+
+| Field | Description |
+|-------|-------------|
+| `action` | `keep_hidden` marks reviewed (`hidden_reviewed_at` set); `restore` unhides and clears reviewed |
+| `transaction_ids` | Optional list of ids; omit to apply to **all unreviewed hidden** rows |
+
+MCP: `review_hidden_transactions`, `patch_transaction_note`, `patch_transaction_notes`.
 
 ---
 

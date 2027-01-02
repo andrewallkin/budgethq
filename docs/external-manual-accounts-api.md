@@ -130,8 +130,9 @@ Requires the **full-access** key.
 
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
-| `balance` | number | one of the two | The new balance, which replaces the stored value |
-| `account_type` | string | one of the two | `transactional`, `savings` or `loan` |
+| `balance` | number | one of the three | The new balance, which replaces the stored value |
+| `account_type` | string | one of the three | `transactional`, `savings` or `loan` |
+| `is_emergency_savings` | boolean | one of the three | Include this account in the emergency savings total. Must be `savings` type |
 
 ```json
 {
@@ -143,7 +144,7 @@ Returns the updated account.
 
 Notes:
 
-- **Balance and type only.** The account's `name` and `is_emergency_savings` flag are not editable through this API — extra fields in the body are ignored. Manage those in the web UI.
+- **Name is not editable** through this API. Balance, type and the emergency flag can be changed together in one request.
 - **Replace, not increment.** Send the full new balance; there is no delta/adjustment endpoint.
 
 ### Archive and unarchive
