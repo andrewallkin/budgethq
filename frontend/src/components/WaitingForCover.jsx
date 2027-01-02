@@ -49,7 +49,7 @@ export default function WaitingForCover({
                         onClick={() => save(!waiting)}
                         className={`min-h-9 cursor-pointer rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40 ${
                             waiting
-                                ? 'border-[var(--paper-ink)] bg-[var(--paper-ink)] text-[var(--paper-card)]'
+                                ? 'border-[var(--paper-accent)] bg-[var(--paper-accent)]/12 text-[var(--paper-accent)]'
                                 : 'border-[var(--paper-line)] text-[var(--paper-muted)] hover:border-[var(--paper-ink)]/40 hover:text-[var(--paper-ink)]'
                         }`}
                     >
@@ -70,11 +70,12 @@ export default function WaitingForCover({
                         value={draft}
                         aria-label="Who or what will pay"
                         placeholder="Who will pay"
+                        aria-label="Cover reason — who will pay"
                         onChange={(event) => setDraft(event.target.value)}
                         onBlur={() => {
                             if (draft !== (note || '')) save(true)
                         }}
-                        className="min-w-[7rem] max-w-[12rem] flex-1 rounded-md border border-[var(--paper-line)] bg-transparent px-2 py-1 text-xs"
+                        className="min-w-0 w-full flex-1 rounded-md border border-[var(--paper-line)] bg-transparent px-2 py-2 text-sm sm:max-w-[12rem]"
                     />
                 ) : null}
                 {error ? (

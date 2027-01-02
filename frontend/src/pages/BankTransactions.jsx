@@ -381,6 +381,7 @@ export default function BankTransactions() {
         category: '',
         transaction_type: 'All',
         waiting_for_cover: false,
+        include_hidden: false,
     })
     const [accountsLoaded, setAccountsLoaded] = useState(false)
     const initialLoadDoneRef = useRef(false)
@@ -505,13 +506,6 @@ export default function BankTransactions() {
 
     const handleLoadMore = () => {
         fetchTransactions(true)
-    }
-
-    const handleToggleShowHidden = () => {
-        const next = !showHidden
-        setShowHidden(next)
-        setLoading(true)
-        fetchTransactions(false, { include_hidden: next })
     }
 
     const handleCategoryChange = async (transactionId, newCategory) => {
@@ -640,11 +634,13 @@ export default function BankTransactions() {
             category: filters.category,
             transaction_type: filters.transaction_type,
             waiting_for_cover: filters.waiting_for_cover,
+            include_hidden: showHidden,
         })
         setShowFilterDialog(true)
     }
 
     const applyFilterDraft = () => {
+        setShowHidden(filterDraft.include_hidden)
         setFilters((prev) => ({ ...prev, ...filterDraft }))
         setShowFilterDialog(false)
         setLoading(true)
@@ -658,8 +654,10 @@ export default function BankTransactions() {
             category: '',
             transaction_type: 'All',
             waiting_for_cover: false,
+            include_hidden: false,
         }
         setFilterDraft(cleared)
+        setShowHidden(false)
         setFilters((prev) => ({ ...prev, ...cleared }))
         setShowFilterDialog(false)
         setLoading(true)
@@ -672,6 +670,7 @@ export default function BankTransactions() {
         filters.category,
         filters.transaction_type !== 'All',
         filters.waiting_for_cover,
+        showHidden,
     ].filter(Boolean).length
     const draftPreset = matchingDatePreset(filterDraft.from_date, filterDraft.to_date)
 
@@ -752,26 +751,24 @@ export default function BankTransactions() {
                     />
 
                     <div className="flex flex-wrap items-end gap-2">
-                        {(hiddenCount > 0 || showHidden) ? (
-                            <button
-                                type="button"
-                                onClick={handleToggleShowHidden}
-                                aria-pressed={showHidden}
-                                className={showHidden ? paperBtnPrimary : paperBtnGhost}
-                            >
-                                <Eye className="h-4 w-4" aria-hidden="true" />
-                                Show hidden
-                            </button>
-                        ) : null}
-                        {hiddenCount > 0 ? (
-                            <button
-                                type="button"
-                                onClick={() => setShowHiddenReview(true)}
-                                className="min-h-10 text-sm text-[var(--paper-muted)] underline underline-offset-2 hover:text-[var(--paper-ink)]"
-                            >
-                                Review hidden ({hiddenCount})
-                            </button>
-                        ) : null}
+                        <button
+                            type="button"
+                            onClick={() => setShowHiddenReview(true)}
+                            className={
+                                hiddenCount > 0
+                                    ? paperBtnGhost
+                                    : 'min-h-10 text-sm text-[var(--paper-muted)] underline underline-offset-2 hover:text-[var(--paper-ink)]'
+                            }
+                        >
+                            {hiddenCount > 0 ? (
+                                <>
+                                    <Eye className="h-4 w-4" aria-hidden="true" />
+                                    Review hidden ({hiddenCount})
+                                </>
+                            ) : (
+                                'Hidden'
+                            )}
+                        </button>
                         <button
                             type="button"
                             onClick={openFilterDialog}
@@ -907,6 +904,16 @@ export default function BankTransactions() {
                         />
                         Only waiting to be covered
                     </label>
+
+                    <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm text-[var(--paper-ink)]">
+                        <input
+                            type="checkbox"
+                            checked={filterDraft.include_hidden}
+                            onChange={(e) => setFilterDraft((prev) => ({ ...prev, include_hidden: e.target.checked }))}
+                            className="h-4 w-4"
+                        />
+                        Show hidden in this list
+                    </label>
                 </div>
             </PaperDialog>
 
@@ -934,77 +941,20 @@ export default function BankTransactions() {
                         {pendingRows
                             .filter((row) => row.status === 'pending' || (showDismissedPending && row.status === 'dismissed'))
                             .map((row) => (
-                            <li key={row.pending_key} className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--paper-line)] px-4 py-3 last:border-0 sm:px-5">
-                                <div className="min-w-0">
-                                    {row.transaction_id ? (
-                                        <button
-                                            type="button"
-                                            onClick={() => openTransactionById(row.transaction_id)}
-                                            className="cursor-pointer text-left text-sm text-[var(--paper-ink)] underline-offset-2 hover:underline focus-visible:underline"
-                                        >
-                                            {row.description || row.pending_key}
-                                        </button>
-                                    ) : (
-                                        <p className="text-sm text-[var(--paper-ink)]">{row.description || row.pending_key}</p>
-                                    )}
-                                    <p className="text-xs text-[var(--paper-muted)]">
-                                        {row.status}
-                                        {row.amount != null ? ` · ${formatCurrency(Math.abs(row.amount))}` : ''}
-                                    </p>
-                                </div>
-                                <div className="flex flex-wrap items-center justify-end gap-2">
-                                    {row.status === 'pending' && row.transaction_type !== 'CREDIT' ? (
-                                        <WaitingForCover
-                                            variant="compact"
-                                            waiting={row.waiting_for_cover}
-                                            note={row.waiting_for_cover_note}
-                                            onSave={async (values) => {
-                                                await axios.patch(`/api/investec/pending-transactions/${row.pending_key}`, values)
-                                                await fetchPending()
-                                            }}
-                                        />
-                                    ) : null}
-                                    <label className="sr-only" htmlFor={`pending-category-${row.pending_key}`}>Category for pending {row.description || row.pending_key}</label>
-                                    <select
-                                        id={`pending-category-${row.pending_key}`}
-                                        value={row.category || ''}
-                                        onChange={async (e) => {
-                                            await axios.patch(`/api/investec/pending-transactions/${row.pending_key}`, {
-                                                category: e.target.value || null,
-                                            })
-                                            fetchPending()
-                                        }}
-                                        className="rounded-md border border-[var(--paper-line)] bg-transparent px-2 py-1 text-xs"
-                                    >
-                                        <option value="">Uncategorized</option>
-                                        <CategoryOptions />
-                                    </select>
-                                    <label className="sr-only" htmlFor={`pending-note-${row.pending_key}`}>Note</label>
-                                    <input
-                                        id={`pending-note-${row.pending_key}`}
-                                        type="text"
-                                        defaultValue={row.note || ''}
-                                        placeholder="Note"
-                                        onBlur={async (e) => {
-                                            await axios.patch(`/api/investec/pending-transactions/${row.pending_key}`, {
-                                                note: e.target.value || null,
-                                            })
-                                            fetchPending()
-                                        }}
-                                        className="w-28 rounded-md border border-[var(--paper-line)] bg-transparent px-2 py-1 text-xs"
-                                    />
-                                    {row.status === 'pending' ? (
-                                        <button
-                                            type="button"
-                                            className={paperBtnGhost}
-                                            onClick={async () => {
-                                                await axios.post(`/api/investec/pending-transactions/${row.pending_key}/dismiss`)
-                                                fetchPending()
-                                            }}
-                                        >
-                                            Dismiss
-                                        </button>
-                                    ) : (
+                            <li
+                                key={row.pending_key}
+                                className={`border-b border-[var(--paper-line)] px-4 py-3 last:border-0 sm:px-5 ${
+                                    row.status === 'dismissed' ? 'opacity-70' : ''
+                                }`}
+                            >
+                                {row.status === 'dismissed' ? (
+                                    <div className="flex flex-wrap items-center justify-between gap-3">
+                                        <div className="min-w-0">
+                                            <p className="text-sm text-[var(--paper-ink)]">{row.description || row.pending_key}</p>
+                                            <p className="text-xs text-[var(--paper-muted)]">
+                                                {row.amount != null ? formatCurrency(Math.abs(row.amount)) : 'Dismissed'}
+                                            </p>
+                                        </div>
                                         <button
                                             type="button"
                                             className={paperBtnGhost}
@@ -1015,8 +965,87 @@ export default function BankTransactions() {
                                         >
                                             Restore
                                         </button>
-                                    )}
-                                </div>
+                                    </div>
+                                ) : (
+                                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1.4fr)_auto_auto_minmax(0,9rem)_minmax(0,9rem)_auto] sm:items-center">
+                                        <div className="min-w-0 sm:col-span-1">
+                                            {row.transaction_id ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openTransactionById(row.transaction_id)}
+                                                    className="cursor-pointer text-left text-sm text-[var(--paper-ink)] underline-offset-2 hover:underline focus-visible:underline"
+                                                >
+                                                    {row.description || row.pending_key}
+                                                </button>
+                                            ) : (
+                                                <p className="text-sm text-[var(--paper-ink)]">{row.description || row.pending_key}</p>
+                                            )}
+                                            <p className="text-xs text-[var(--paper-muted)]">
+                                                pending
+                                                {row.amount != null ? ` · ${formatCurrency(Math.abs(row.amount))}` : ''}
+                                            </p>
+                                        </div>
+                                        {row.transaction_type !== 'CREDIT' ? (
+                                            <WaitingForCover
+                                                variant="compact"
+                                                waiting={row.waiting_for_cover}
+                                                note={row.waiting_for_cover_note}
+                                                onSave={async (values) => {
+                                                    await axios.patch(`/api/investec/pending-transactions/${row.pending_key}`, values)
+                                                    await fetchPending()
+                                                }}
+                                            />
+                                        ) : (
+                                            <span className="hidden sm:block" aria-hidden />
+                                        )}
+                                        <label className="sr-only" htmlFor={`pending-category-${row.pending_key}`}>
+                                            Category
+                                        </label>
+                                        <select
+                                            id={`pending-category-${row.pending_key}`}
+                                            value={row.category || ''}
+                                            onChange={async (e) => {
+                                                await axios.patch(`/api/investec/pending-transactions/${row.pending_key}`, {
+                                                    category: e.target.value || null,
+                                                })
+                                                fetchPending()
+                                            }}
+                                            className={`${paperField} w-full sm:min-w-[9rem]`}
+                                        >
+                                            <option value="">Uncategorized</option>
+                                            <CategoryOptions />
+                                        </select>
+                                        {row.waiting_for_cover ? (
+                                            <span className="hidden text-xs text-[var(--paper-muted)] sm:block" aria-hidden />
+                                        ) : null}
+                                        <label className="sr-only" htmlFor={`pending-note-${row.pending_key}`}>
+                                            General note
+                                        </label>
+                                        <input
+                                            id={`pending-note-${row.pending_key}`}
+                                            type="text"
+                                            defaultValue={row.note || ''}
+                                            placeholder="Note"
+                                            onBlur={async (e) => {
+                                                await axios.patch(`/api/investec/pending-transactions/${row.pending_key}`, {
+                                                    note: e.target.value || null,
+                                                })
+                                                fetchPending()
+                                            }}
+                                            className={`${paperField} w-full sm:min-w-[9rem]`}
+                                        />
+                                        <button
+                                            type="button"
+                                            className={`${paperBtnGhost} w-full sm:w-auto`}
+                                            onClick={async () => {
+                                                await axios.post(`/api/investec/pending-transactions/${row.pending_key}/dismiss`)
+                                                fetchPending()
+                                            }}
+                                        >
+                                            Dismiss
+                                        </button>
+                                    </div>
+                                )}
                             </li>
                         ))}
                     </ul>

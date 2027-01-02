@@ -9,20 +9,34 @@ export default function HiddenTransactionsReview({ open, onClose, onChanged, onO
     const [loading, setLoading] = useState(false)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
+    const [txnById, setTxnById] = useState(() => new Map())
 
     const load = useCallback(async () => {
         setLoading(true)
         setError('')
         try {
-            const [hiddenRes, visibleRes] = await Promise.all([
+            const [hiddenRes, unreviewedRes, visibleRes] = await Promise.all([
+                axios.get('/api/investec/transactions', {
+                    params: { hidden_only: true, limit: 200 },
+                }),
                 axios.get('/api/investec/transactions', {
                     params: { hidden_only: true, hidden_unreviewed_only: true, limit: 200 },
                 }),
                 axios.get('/api/investec/transactions', { params: { limit: 200 } }),
             ])
-            setRows(hiddenRes.data?.transactions || [])
+            const hiddenRows = hiddenRes.data?.transactions || []
+            const unreviewedIds = new Set((unreviewedRes.data?.transactions || []).map((txn) => txn.id))
             const visible = visibleRes.data?.transactions || []
-            const hiddenIds = new Set((hiddenRes.data?.transactions || []).map((txn) => txn.id))
+            setRows(
+                hiddenRows.map((txn) => ({
+                    ...txn,
+                    needsReview: unreviewedIds.has(txn.id),
+                })),
+            )
+            const hiddenIds = new Set(hiddenRows.map((txn) => txn.id))
+            const byId = new Map()
+            ;[...visible, ...hiddenRows].forEach((txn) => byId.set(txn.id, txn))
+            setTxnById(byId)
             setDuplicates(
                 visible.filter((txn) => {
                     const linked = txn.duplicate_of_id ?? txn.possible_duplicate_of_id
@@ -41,6 +55,16 @@ export default function HiddenTransactionsReview({ open, onClose, onChanged, onO
     useEffect(() => {
         if (open) load()
     }, [open, load])
+
+    const duplicateLabel = (id) => {
+        const original = txnById.get(id)
+        if (!original) return `transaction #${id}`
+        return `${original.description} · ${formatDateSafe(original.transaction_date, {
+            day: 'numeric',
+            month: 'short',
+            year: 'numeric',
+        })}`
+    }
 
     const review = async (payload) => {
         setBusy(true)
@@ -68,7 +92,7 @@ export default function HiddenTransactionsReview({ open, onClose, onChanged, onO
                     <button type="button" className={paperBtnGhost} onClick={onClose}>
                         Close
                     </button>
-                    {rows.length > 0 ? (
+                    {rows.some((txn) => txn.needsReview) ? (
                         <button
                             type="button"
                             disabled={busy}
@@ -148,8 +172,11 @@ export default function HiddenTransactionsReview({ open, onClose, onChanged, onO
 
             <section>
                 <p className={paperEyebrow}>Hidden rows</p>
+                <p className="mt-1 text-xs text-[var(--paper-muted)]">
+                    Keep hidden leaves the row hidden and out of budget totals; you can still find it here later.
+                </p>
                 {rows.length === 0 && !loading ? (
-                    <p className="mt-2 text-sm text-[var(--paper-muted)]">No hidden rows need review.</p>
+                    <p className="mt-2 text-sm text-[var(--paper-muted)]">No hidden transactions.</p>
                 ) : (
                     <ul className="mt-2 space-y-2">
                         {rows.map((txn) => (
@@ -175,23 +202,25 @@ export default function HiddenTransactionsReview({ open, onClose, onChanged, onO
                                                     className="underline"
                                                     onClick={() => onOpenTransaction?.(txn.possible_duplicate_of_id)}
                                                 >
-                                                    Duplicate of #{txn.possible_duplicate_of_id}
+                                                    Duplicate of {duplicateLabel(txn.possible_duplicate_of_id)}
                                                 </button>
                                             </>
                                         ) : null}
                                     </p>
                                 </div>
                                 <div className="flex flex-wrap gap-2">
-                                    <button
-                                        type="button"
-                                        className={paperBtnGhost}
-                                        disabled={busy}
-                                        onClick={() =>
-                                            review({ action: 'keep_hidden', transaction_ids: [txn.id] })
-                                        }
-                                    >
-                                        Keep hidden
-                                    </button>
+                                    {txn.needsReview ? (
+                                        <button
+                                            type="button"
+                                            className={paperBtnGhost}
+                                            disabled={busy}
+                                            onClick={() =>
+                                                review({ action: 'keep_hidden', transaction_ids: [txn.id] })
+                                            }
+                                        >
+                                            Keep hidden
+                                        </button>
+                                    ) : null}
                                     <button
                                         type="button"
                                         className={paperBtnGhost}
