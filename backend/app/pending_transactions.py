@@ -284,12 +284,50 @@ def _pending_row_for(db: Session, pending_key: str):
     )
 
 
+def _snapshot_pending_row(annotation, pending_row) -> None:
+    if pending_row is None:
+        return
+    annotation.held_description = pending_row.description
+    annotation.held_amount = pending_row.amount
+    annotation.held_transaction_type = pending_row.transaction_type
+
+
+def _ensure_pending_row(db: Session, user_id: int, annotation) -> models.BankTransaction | None:
+    pending_row = _pending_row_for(db, annotation.pending_key)
+    if pending_row is not None:
+        return pending_row
+    if annotation.held_description is None and annotation.held_amount is None:
+        return None
+    now = get_sast_now()
+    pending_row = models.BankTransaction(
+        user_id=user_id,
+        account_id=annotation.account_id,
+        investec_uuid=f"pending:{annotation.pending_key}",
+        transaction_type=annotation.held_transaction_type or "DEBIT",
+        status="PENDING",
+        description=annotation.held_description or "",
+        amount=annotation.held_amount if annotation.held_amount is not None else 0.0,
+        transaction_date=annotation.transaction_date,
+        category=annotation.category,
+        category_source="pending" if annotation.category else None,
+        user_corrected=bool(annotation.category),
+        waiting_for_cover=bool(annotation.waiting_for_cover),
+        waiting_for_cover_note=annotation.waiting_for_cover_note,
+        note=annotation.note,
+        synced_at=now,
+    )
+    db.add(pending_row)
+    db.flush()
+    return pending_row
+
+
 def dismiss_pending(db: Session, user_id: int, pending_key: str) -> dict:
     annotation = _get_annotation(db, user_id, pending_key)
     annotation.status = "dismissed"
     annotation.dismissed_at = get_sast_now()
     annotation.restored_at = None
     pending_row = _pending_row_for(db, pending_key)
+    _snapshot_pending_row(annotation, pending_row)
     if pending_row is not None:
         db.delete(pending_row)
     db.commit()
@@ -301,8 +339,9 @@ def restore_pending(db: Session, user_id: int, pending_key: str) -> dict:
     annotation.status = "pending"
     annotation.dismissed_at = None
     annotation.restored_at = get_sast_now()
+    pending_row = _ensure_pending_row(db, user_id, annotation)
     db.commit()
-    return _serialize_annotation(annotation, _pending_row_for(db, pending_key))
+    return _serialize_annotation(annotation, pending_row)
 
 
 def _expire_missing_or_stale(db: Session, user, account, seen_keys: set[str]) -> None:
@@ -375,6 +414,14 @@ def _get_annotation(db, user_id, pending_key):
 
 
 def _serialize_annotation(annotation, pending_row) -> dict:
+    description = pending_row.description if pending_row else annotation.held_description
+    amount = pending_row.amount if pending_row else annotation.held_amount
+    transaction_type = pending_row.transaction_type if pending_row else annotation.held_transaction_type
+    transaction_date = None
+    if pending_row and pending_row.transaction_date:
+        transaction_date = pending_row.transaction_date.isoformat()
+    elif annotation.transaction_date:
+        transaction_date = annotation.transaction_date.isoformat()
     return {
         "pending_key": annotation.pending_key,
         "account_id": annotation.account_id,
@@ -384,10 +431,10 @@ def _serialize_annotation(annotation, pending_row) -> dict:
         "note": annotation.note,
         "status": annotation.status,
         "matched_transaction_id": annotation.matched_transaction_id,
-        "description": pending_row.description if pending_row else None,
-        "amount": pending_row.amount if pending_row else None,
-        "transaction_type": pending_row.transaction_type if pending_row else None,
-        "transaction_date": pending_row.transaction_date.isoformat() if pending_row and pending_row.transaction_date else None,
+        "description": description,
+        "amount": amount,
+        "transaction_type": transaction_type,
+        "transaction_date": transaction_date,
         "transaction_id": pending_row.id if pending_row else None,
     }
 

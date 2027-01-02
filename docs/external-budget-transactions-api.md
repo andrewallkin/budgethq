@@ -610,6 +610,34 @@ For a pending charge, send `waiting_for_cover` and `waiting_for_cover_note` to `
 
 There are two notes on a pending charge: `note` is the general note, and `waiting_for_cover_note` says who or what will cover it. `PATCH /transactions/{id}/waiting-for-cover` only sets the cover note and accepts either name.
 
+## `GET /pending-transactions`
+
+Lists active pending holds and their annotations (read-only key).
+
+| Query param | Default | Description |
+|-------------|---------|-------------|
+| `include_dismissed` | `false` | When `true`, include dismissed holds that can be restored in `pending`, plus `dismissed_restore_count` for the UI link. Active `pending` holds are always returned. Expired holds are omitted. |
+
+Response shape:
+
+```json
+{
+  "pending": [
+    {
+      "pending_key": "…",
+      "status": "pending",
+      "description": "MERCHANT NAME",
+      "amount": -424.28,
+      "waiting_for_cover": false,
+      "note": null
+    }
+  ],
+  "dismissed_restore_count": 1
+}
+```
+
+Dismissed holds keep `description` and `amount` in the payload even though the temporary pending row is removed from the ledger.
+
 To list debits still waiting, use `GET /transactions?waiting_for_cover=true`. `false` lists everything else.
 
 ---

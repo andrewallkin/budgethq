@@ -122,9 +122,13 @@ def clear_duplicate_warning(db, user_id: int, transaction_id: int):
 
 
 def open_duplicate_warning(txn, hidden_ids: set[int]) -> int | None:
-    """The other copy's id, while both copies are still visible."""
+    """The other copy's id for triage lists; visible rows only warn when the twin is still visible."""
     other = getattr(txn, "possible_duplicate_of_id", None)
-    if other is None or txn.hidden or other in hidden_ids:
+    if other is None:
+        return None
+    if txn.hidden:
+        return other
+    if other in hidden_ids:
         return None
     return other
 

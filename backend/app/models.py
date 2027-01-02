@@ -1048,6 +1048,9 @@ class PendingTransactionAnnotation(Base):
     dismissed_at = Column(DateTime, nullable=True)
     transaction_date = Column(DateTime, nullable=True)
     restored_at = Column(DateTime, nullable=True)
+    held_description = Column(String, nullable=True)
+    held_amount = Column(Float, nullable=True)
+    held_transaction_type = Column(String, nullable=True)
 
 
 class TransactionSplit(Base):
