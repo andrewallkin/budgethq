@@ -161,6 +161,7 @@ class TransactionResponse(BaseModel):
     uncovered_amount: float
     has_links: bool = False
     possible_duplicate_of_id: Optional[int] = None
+    duplicate_of_id: Optional[int] = None
 
     class Config:
         from_attributes = True
@@ -698,6 +699,7 @@ def serialize_transaction(
         uncovered_amount=uncovered,
         has_links=has_links,
         possible_duplicate_of_id=open_duplicate_warning(transaction, hidden_duplicates or set()),
+        duplicate_of_id=getattr(transaction, "possible_duplicate_of_id", None),
     )
 
 

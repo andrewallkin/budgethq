@@ -22,7 +22,13 @@ export default function HiddenTransactionsReview({ open, onClose, onChanged, onO
             ])
             setRows(hiddenRes.data?.transactions || [])
             const visible = visibleRes.data?.transactions || []
-            setDuplicates(visible.filter((txn) => txn.possible_duplicate_of_id))
+            const hiddenIds = new Set((hiddenRes.data?.transactions || []).map((txn) => txn.id))
+            setDuplicates(
+                visible.filter((txn) => {
+                    const linked = txn.duplicate_of_id ?? txn.possible_duplicate_of_id
+                    return linked != null && hiddenIds.has(linked)
+                }),
+            )
         } catch {
             setError('Could not load hidden transactions.')
             setRows([])

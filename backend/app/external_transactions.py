@@ -77,6 +77,7 @@ def transaction_payload(
         "linked_credits": linked_credits,
         "linked_debits": linked_debits,
         "possible_duplicate_of_id": open_duplicate_warning(txn, hidden_duplicates or set()),
+        "duplicate_of_id": getattr(txn, "possible_duplicate_of_id", None),
     }
 
 
