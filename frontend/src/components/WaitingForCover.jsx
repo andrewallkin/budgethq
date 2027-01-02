@@ -48,7 +48,7 @@ export default function WaitingForCover({
                         title={hint}
                         disabled={saving}
                         onClick={() => save(!waiting)}
-                        className={`min-h-9 cursor-pointer rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40 ${
+                        className={`min-h-11 cursor-pointer rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40 lg:min-h-9 ${
                             waiting
                                 ? 'border-[var(--paper-accent)] bg-[var(--paper-accent)]/12 text-[var(--paper-accent)]'
                                 : 'border-[var(--paper-line)] text-[var(--paper-muted)] hover:border-[var(--paper-ink)]/40 hover:text-[var(--paper-ink)]'

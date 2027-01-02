@@ -543,6 +543,37 @@ def main() -> None:
                 "transaction_date": hold_date,
             },
         )
+        long_desc = (
+            "INTERNATIONAL WAREHOUSE SUPPLY CO PTY LTD INVOICE REF 88492-A LONG DESCRIPTION FOR UI GRID"
+        )
+        _upsert_pending(
+            db,
+            user,
+            daily,
+            "seed-hold-long-desc",
+            "pending",
+            {
+                "transaction_type": "DEBIT",
+                "description": long_desc,
+                "amount": -1299.99,
+                "transaction_date": hold_date,
+            },
+            {"waiting_for_cover": False, "note": None, "transaction_date": hold_date},
+        )
+        _upsert_pending(
+            db,
+            user,
+            daily,
+            "seed-hold-credit",
+            "pending",
+            {
+                "transaction_type": "CREDIT",
+                "description": "SALARY ADVANCE REVERSAL",
+                "amount": 2500.0,
+                "transaction_date": hold_date,
+            },
+            {"waiting_for_cover": False, "note": "Expected payroll correction", "transaction_date": hold_date},
+        )
         _upsert_pending(
             db,
             user,

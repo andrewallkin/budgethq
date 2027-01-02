@@ -225,6 +225,14 @@ def match_existing_transaction(assigned: dict, existing_rows, claimed_ids: set[i
             if row_running is not None and abs(row_running - running) < 0.001:
                 return row
 
+    if (api_txn.get("status") or "").upper() == "PENDING" and family:
+        if len(family) == 1:
+            return family[0]
+        for row in family:
+            stored = getattr(row, "investec_uuid", "") or ""
+            if stored.startswith("pending:"):
+                return row
+
     uuid = assigned.get("investec_uuid")
     for row in unclaimed:
         if getattr(row, "investec_uuid", None) != uuid and getattr(row, "investec_uuid", None) != f"pending:{uuid}":

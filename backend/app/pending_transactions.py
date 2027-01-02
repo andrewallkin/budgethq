@@ -369,28 +369,45 @@ def _expire_missing_or_stale(db: Session, user, account, seen_keys: set[str]) ->
                 db.delete(pending_row)
 
 
+def _pending_match_profile(annotation, pending_row):
+    if pending_row is not None:
+        return {
+            "transaction_type": pending_row.transaction_type,
+            "amount": pending_row.amount,
+            "description": pending_row.description,
+            "transaction_date": pending_row.transaction_date,
+        }
+    if annotation.status != "dismissed":
+        return None
+    if annotation.held_description is None and annotation.held_amount is None:
+        return None
+    return {
+        "transaction_type": annotation.held_transaction_type,
+        "amount": annotation.held_amount,
+        "description": annotation.held_description,
+        "transaction_date": annotation.transaction_date,
+    }
+
+
 def _best_pending_match(posted_txn, annotations, db):
     best = None
     best_score = 0.0
     for annotation in annotations:
-        pending_row = (
-            db.query(models.BankTransaction)
-            .filter(models.BankTransaction.investec_uuid == f"pending:{annotation.pending_key}")
-            .first()
-        )
-        if pending_row is None:
+        pending_row = _pending_row_for(db, annotation.pending_key)
+        profile = _pending_match_profile(annotation, pending_row)
+        if profile is None:
             continue
-        if pending_row.transaction_type != posted_txn.transaction_type:
+        if profile["transaction_type"] != posted_txn.transaction_type:
             continue
-        amount_delta = abs(abs(pending_row.amount or 0) - abs(posted_txn.amount or 0))
+        amount_delta = abs(abs(profile["amount"] or 0) - abs(posted_txn.amount or 0))
         if amount_delta > max(5.0, abs(posted_txn.amount or 0) * 0.15):
             continue
-        if pending_row.transaction_date and posted_txn.transaction_date:
-            if abs((posted_txn.transaction_date - pending_row.transaction_date).days) > 7:
+        if profile["transaction_date"] and posted_txn.transaction_date:
+            if abs((posted_txn.transaction_date - profile["transaction_date"]).days) > 7:
                 continue
         score = SequenceMatcher(
             None,
-            (pending_row.description or "").lower(),
+            (profile["description"] or "").lower(),
             (posted_txn.description or "").lower(),
         ).ratio()
         if score > best_score and score >= 0.45:

@@ -109,9 +109,9 @@ export default function TransactionDetailsModal({
             const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
             panel.scrollIntoView({ block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' })
         }
-        const focusable = panel.querySelector(
-            'input, select, textarea, button, [href], [tabindex]:not([tabindex="-1"])',
-        )
+        const focusable =
+            panel.querySelector('input, select, textarea') ||
+            panel.querySelector('button, [href], [tabindex]:not([tabindex="-1"])')
         if (focusable && typeof focusable.focus === 'function') {
             focusable.focus({ preventScroll: true })
         }
@@ -313,6 +313,7 @@ export default function TransactionDetailsModal({
             .join(', ')
         : null
     const showNoteCounter = note.length >= 220
+    const editorOpen = Boolean(activeEditor)
 
     return (
         <PaperDialog
@@ -366,159 +367,171 @@ export default function TransactionDetailsModal({
                     </BlurredValue>
                 </div>
 
-                <div className={paperDivider}>
-                    <DetailRow label="Category">{categoryLabel}</DetailRow>
-                    <DetailRow label="Category source">
-                        {{
-                            rule: 'Rule',
-                            ai: 'AI',
-                            user: 'Manual',
-                            pending: 'Pending',
-                            account: 'Own account',
-                        }[transaction.category_source] || '—'}
-                    </DetailRow>
-                    <DetailRow label="Date">
-                        {formatDateSafe(transaction.transaction_date, {
-                            day: 'numeric',
-                            month: 'long',
-                            year: 'numeric',
-                        })}
-                    </DetailRow>
-                    <DetailRow label="Type">{isCredit ? 'Credit' : 'Debit'}</DetailRow>
-                    <DetailRow label="Status">
-                        <span className={transaction.status === 'PENDING' ? 'text-[var(--paper-accent)]' : ''}>
-                            {transaction.status === 'PENDING' ? 'Pending' : 'Posted'}
-                        </span>
-                    </DetailRow>
-                    <DetailRow label="AI confidence">
-                        <span className={confidenceTone}>
-                            {confidence != null ? `${Math.round(confidence * 100)}%` : '—'}
-                        </span>
-                    </DetailRow>
-                    <DetailRow label="Manually set">{transaction.user_corrected ? 'Yes' : 'No'}</DetailRow>
-                </div>
+                {!editorOpen ? (
+                    <>
+                        <div className={paperDivider}>
+                            <DetailRow label="Category">{categoryLabel}</DetailRow>
+                            <DetailRow label="Category source">
+                                {{
+                                    rule: 'Rule',
+                                    ai: 'AI',
+                                    user: 'Manual',
+                                    pending: 'Pending',
+                                    account: 'Own account',
+                                }[transaction.category_source] || '—'}
+                            </DetailRow>
+                            <DetailRow label="Date">
+                                {formatDateSafe(transaction.transaction_date, {
+                                    day: 'numeric',
+                                    month: 'long',
+                                    year: 'numeric',
+                                })}
+                            </DetailRow>
+                            <DetailRow label="Type">{isCredit ? 'Credit' : 'Debit'}</DetailRow>
+                            <DetailRow label="Status">
+                                <span className={transaction.status === 'PENDING' ? 'text-[var(--paper-accent)]' : ''}>
+                                    {transaction.status === 'PENDING' ? 'Pending' : 'Posted'}
+                                </span>
+                            </DetailRow>
+                            <DetailRow label="AI confidence">
+                                <span className={confidenceTone}>
+                                    {confidence != null ? `${Math.round(confidence * 100)}%` : '—'}
+                                </span>
+                            </DetailRow>
+                            <DetailRow label="Manually set">{transaction.user_corrected ? 'Yes' : 'No'}</DetailRow>
+                        </div>
 
-                {transaction.possible_duplicate_of_id ? (
-                    <div className="flex flex-wrap items-center gap-2 text-sm">
-                        <span className="text-[var(--paper-brick)]">Possible duplicate</span>
-                        <button type="button" className={paperBtnGhost} onClick={() => onOpenTransaction?.(transaction.possible_duplicate_of_id)}>
-                            View other
-                        </button>
-                        <button type="button" className={paperBtnGhost} onClick={handleNotDuplicate}>
-                            Not a duplicate
-                        </button>
-                    </div>
-                ) : null}
+                        {transaction.possible_duplicate_of_id ? (
+                            <div className="flex flex-wrap items-center gap-2 text-sm">
+                                <span className="text-[var(--paper-brick)]">Possible duplicate</span>
+                                <button
+                                    type="button"
+                                    className={paperBtnGhost}
+                                    onClick={() => onOpenTransaction?.(transaction.possible_duplicate_of_id)}
+                                >
+                                    View other
+                                </button>
+                                <button type="button" className={paperBtnGhost} onClick={handleNotDuplicate}>
+                                    Not a duplicate
+                                </button>
+                            </div>
+                        ) : null}
 
-                {transaction.hidden ? (
-                    <p className="text-sm text-[var(--paper-muted)]">Hidden from listings and budget totals.</p>
-                ) : null}
+                        {transaction.hidden ? (
+                            <p className="text-sm text-[var(--paper-muted)]">Hidden from listings and budget totals.</p>
+                        ) : null}
 
-                <section className="space-y-2">
-                    <label className="sr-only" htmlFor="txn-note">
-                        Note
-                    </label>
-                    <input
-                        id="txn-note"
-                        type="text"
-                        maxLength={255}
-                        value={note}
-                        onChange={(e) => setNote(e.target.value)}
-                        placeholder="Note"
-                        className={paperField}
-                        aria-describedby={showNoteCounter ? 'txn-note-hint' : undefined}
-                    />
-                    {showNoteCounter ? (
-                        <p id="txn-note-hint" className="text-xs text-[var(--paper-muted)]">
-                            {note.length}/255
-                        </p>
-                    ) : null}
-                    {noteError ? <p role="alert" className="text-sm text-[var(--paper-brick)]">{noteError}</p> : null}
-                    {noteMessage ? <p className="text-sm text-[var(--paper-olive)]">{noteMessage}</p> : null}
-                    {noteDirty ? (
-                        <button type="button" disabled={noteSaving} className={paperBtnGhost} onClick={saveNote}>
-                            {noteSaving ? 'Saving…' : 'Save note'}
-                        </button>
-                    ) : null}
-                </section>
+                        <section className="space-y-2">
+                            <label className="sr-only" htmlFor="txn-note">
+                                Note
+                            </label>
+                            <input
+                                id="txn-note"
+                                type="text"
+                                maxLength={255}
+                                value={note}
+                                onChange={(e) => setNote(e.target.value)}
+                                placeholder="Note"
+                                className={paperField}
+                                aria-describedby={showNoteCounter ? 'txn-note-hint' : undefined}
+                            />
+                            {showNoteCounter ? (
+                                <p id="txn-note-hint" className="text-xs text-[var(--paper-muted)]">
+                                    {note.length}/255
+                                </p>
+                            ) : null}
+                            {noteError ? <p role="alert" className="text-sm text-[var(--paper-brick)]">{noteError}</p> : null}
+                            {noteMessage ? <p className="text-sm text-[var(--paper-olive)]">{noteMessage}</p> : null}
+                            {noteDirty ? (
+                                <button type="button" disabled={noteSaving} className={paperBtnGhost} onClick={saveNote}>
+                                    {noteSaving ? 'Saving…' : 'Save note'}
+                                </button>
+                            ) : null}
+                        </section>
 
-                {activeEditor !== 'split' && hasSplits ? (
-                    <StatusLine label="Split" value={splitSummary} onEdit={() => openEditor('split')} />
-                ) : null}
-                {activeEditor !== 'cover' && coverSummary ? (
-                    <StatusLine label={isDebit ? 'Paid for by' : 'Pays for'} value={coverSummary} onEdit={() => openEditor('cover')} />
-                ) : null}
-                {activeEditor !== 'waiting' && transaction.waiting_for_cover ? (
-                    <StatusLine
-                        label="Waiting"
-                        value={transaction.waiting_for_cover_note || 'On'}
-                        onEdit={() => openEditor('waiting')}
-                    />
-                ) : null}
-                {activeEditor !== 'period' && transaction.budget_period_override ? (
-                    <StatusLine
-                        label="Budget period"
-                        value={transaction.budget_period_override}
-                        onEdit={() => openEditor('period')}
-                    />
-                ) : null}
-                {activeEditor !== 'more' && receivingLabel ? (
-                    <StatusLine label="Moved to" value={receivingLabel} onEdit={() => openEditor('more')} />
-                ) : null}
+                        {hasSplits ? (
+                            <StatusLine label="Split" value={splitSummary} onEdit={() => openEditor('split')} />
+                        ) : null}
+                        {coverSummary ? (
+                            <StatusLine
+                                label={isDebit ? 'Paid for by' : 'Pays for'}
+                                value={coverSummary}
+                                onEdit={() => openEditor('cover')}
+                            />
+                        ) : null}
+                        {transaction.waiting_for_cover ? (
+                            <StatusLine
+                                label="Waiting"
+                                value={transaction.waiting_for_cover_note || 'On'}
+                                onEdit={() => openEditor('waiting')}
+                            />
+                        ) : null}
+                        {transaction.budget_period_override ? (
+                            <StatusLine
+                                label="Budget period"
+                                value={transaction.budget_period_override}
+                                onEdit={() => openEditor('period')}
+                            />
+                        ) : null}
+                        {receivingLabel ? (
+                            <StatusLine label="Moved to" value={receivingLabel} onEdit={() => openEditor('more')} />
+                        ) : null}
 
-                <div className="flex flex-wrap gap-x-1 gap-y-0 border-t border-[var(--paper-line)] pt-2">
-                    {isDebit ? (
-                        <QuietAction
-                            buttonRef={(node) => {
-                                actionRefs.current.split = node
-                            }}
-                            active={activeEditor === 'split'}
-                            onClick={() => openEditor('split')}
-                        >
-                            Split
-                        </QuietAction>
-                    ) : null}
-                    {showCover ? (
-                        <QuietAction
-                            buttonRef={(node) => {
-                                actionRefs.current.cover = node
-                            }}
-                            active={activeEditor === 'cover'}
-                            onClick={() => openEditor('cover')}
-                        >
-                            {coverSummary ? 'Edit cover' : 'Add cover'}
-                        </QuietAction>
-                    ) : null}
-                    {isDebit && isDaily && (transaction.waiting_for_cover || Number(transaction.uncovered_amount) > 0) ? (
-                        <QuietAction
-                            buttonRef={(node) => {
-                                actionRefs.current.waiting = node
-                            }}
-                            active={activeEditor === 'waiting'}
-                            onClick={() => openEditor('waiting')}
-                        >
-                            Waiting to be covered
-                        </QuietAction>
-                    ) : null}
-                    <QuietAction
-                        buttonRef={(node) => {
-                            actionRefs.current.period = node
-                        }}
-                        active={activeEditor === 'period'}
-                        onClick={() => openEditor('period')}
-                    >
-                        Budget period
-                    </QuietAction>
-                    <QuietAction
-                        buttonRef={(node) => {
-                            actionRefs.current.more = node
-                        }}
-                        active={activeEditor === 'more'}
-                        onClick={() => openEditor('more')}
-                    >
-                        More
-                    </QuietAction>
-                </div>
+                        <div className="flex flex-wrap gap-x-1 gap-y-0 border-t border-[var(--paper-line)] pt-2">
+                            {isDebit ? (
+                                <QuietAction
+                                    buttonRef={(node) => {
+                                        actionRefs.current.split = node
+                                    }}
+                                    active={activeEditor === 'split'}
+                                    onClick={() => openEditor('split')}
+                                >
+                                    Split
+                                </QuietAction>
+                            ) : null}
+                            {showCover ? (
+                                <QuietAction
+                                    buttonRef={(node) => {
+                                        actionRefs.current.cover = node
+                                    }}
+                                    active={activeEditor === 'cover'}
+                                    onClick={() => openEditor('cover')}
+                                >
+                                    {coverSummary ? 'Edit cover' : 'Add cover'}
+                                </QuietAction>
+                            ) : null}
+                            {isDebit && isDaily && (transaction.waiting_for_cover || Number(transaction.uncovered_amount) > 0) ? (
+                                <QuietAction
+                                    buttonRef={(node) => {
+                                        actionRefs.current.waiting = node
+                                    }}
+                                    active={activeEditor === 'waiting'}
+                                    onClick={() => openEditor('waiting')}
+                                >
+                                    Waiting to be covered
+                                </QuietAction>
+                            ) : null}
+                            <QuietAction
+                                buttonRef={(node) => {
+                                    actionRefs.current.period = node
+                                }}
+                                active={activeEditor === 'period'}
+                                onClick={() => openEditor('period')}
+                            >
+                                Budget period
+                            </QuietAction>
+                            <QuietAction
+                                buttonRef={(node) => {
+                                    actionRefs.current.more = node
+                                }}
+                                active={activeEditor === 'more'}
+                                onClick={() => openEditor('more')}
+                            >
+                                More
+                            </QuietAction>
+                        </div>
+                    </>
+                ) : null}
 
                 {activeEditor ? (
                     <div ref={editorPanelRef} className="mt-1">

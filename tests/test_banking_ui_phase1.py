@@ -15,6 +15,8 @@ from app.pending_transactions import (
     apply_pending_annotations_to_posted,
     dismiss_pending,
     list_pending_annotations,
+    restore_pending,
+    upsert_pending_rows,
 )
 from app.transaction_notes import set_transaction_note
 
@@ -130,6 +132,97 @@ def test_hidden_row_keeps_duplicate_target_in_serializer():
     hidden = money.debit(100, "groceries", day="2027-01-01", hidden=True, possible_duplicate_of_id=original.id)
     dup_id = transaction_mutations.open_duplicate_warning(hidden, {hidden.id})
     assert dup_id == original.id
+
+
+def test_restore_then_sync_does_not_duplicate_pending_row():
+    money = MoneyDb()
+    money.add(
+        models.PendingTransactionAnnotation(
+            user_id=money.user.id,
+            account_id=money.daily.id,
+            pending_key="restore-once",
+            status="pending",
+            transaction_date=datetime(2027, 1, 1),
+        )
+    )
+    money.debit(
+        -80,
+        day="2027-01-01",
+        status="PENDING",
+        investec_uuid="pending:restore-once",
+        description="HOLD TO RESTORE",
+    )
+    dismiss_pending(money.db, money.user.id, "restore-once")
+    restore_pending(money.db, money.user.id, "restore-once")
+    before = (
+        money.db.query(models.BankTransaction)
+        .filter(models.BankTransaction.investec_uuid == "pending:restore-once")
+        .count()
+    )
+    assert before == 1
+    api_txn = {
+        "accountId": money.daily.investec_account_id,
+        "status": "PENDING",
+        "type": "DEBIT",
+        "transactionType": "Card",
+        "description": "HOLD TO RESTORE",
+        "amount": -80.0,
+        "transactionDate": "2027-01-01",
+    }
+    upsert_pending_rows(money.db, money.user, money.daily, [api_txn])
+    annotation = (
+        money.db.query(models.PendingTransactionAnnotation)
+        .filter(models.PendingTransactionAnnotation.pending_key == "restore-once")
+        .one()
+    )
+    pending_rows = (
+        money.db.query(models.BankTransaction)
+        .filter(models.BankTransaction.investec_uuid.like("pending:%"))
+        .all()
+    )
+    assert annotation.status == "pending"
+    assert len(pending_rows) == 1
+    assert pending_rows[0].investec_uuid == "pending:restore-once"
+
+
+def test_dismissed_hold_annotation_applies_when_charge_posts():
+    money = MoneyDb()
+    money.add(
+        models.PendingTransactionAnnotation(
+            user_id=money.user.id,
+            account_id=money.daily.id,
+            pending_key="dismiss-then-post",
+            status="pending",
+            category="groceries",
+            note="Kept note",
+            transaction_date=datetime(2027, 1, 1),
+        )
+    )
+    money.debit(
+        -55,
+        day="2027-01-01",
+        status="PENDING",
+        investec_uuid="pending:dismiss-then-post",
+        description="OLD AUTH HOLD",
+    )
+    dismiss_pending(money.db, money.user.id, "dismiss-then-post")
+    posted = money.debit(-55, "bills", day="2027-01-03", description="OLD AUTH HOLD", status="POSTED")
+    apply_pending_annotations_to_posted(money.db, money.user, money.daily, posted)
+    assert posted.category == "groceries"
+    assert posted.note == "Kept note"
+    annotation = (
+        money.db.query(models.PendingTransactionAnnotation)
+        .filter(models.PendingTransactionAnnotation.pending_key == "dismiss-then-post")
+        .one()
+    )
+    assert annotation.status == "applied"
+    assert annotation.matched_transaction_id == posted.id
+    lingering = (
+        money.db.query(models.BankTransaction)
+        .filter(models.BankTransaction.investec_uuid.like("pending:dismiss-then-post%"))
+        .count()
+    )
+    assert lingering == 0
 
 
 def test_mark_hidden_reviewed_does_not_change_period_figures():
