@@ -246,7 +246,7 @@ function AppContent() {
             </aside>
 
             {/* Main content */}
-            <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+            <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
                 <div className="p-4 pt-[4.5rem] sm:p-6 sm:pt-20 lg:p-8">
                     <Routes>
                         <Route path="/" element={<ProtectedRoute><HomeOverview /></ProtectedRoute>} />

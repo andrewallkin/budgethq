@@ -583,7 +583,7 @@ export default function BudgetDashboard() {
                             key={tab.id}
                             type="button"
                             onClick={() => setActiveTab(tab.id)}
-                            className={`flex min-h-[48px] flex-1 cursor-pointer flex-col items-start justify-center rounded-md px-4 py-2 text-left transition-colors ${
+                            className={`flex min-h-[48px] min-w-0 flex-1 cursor-pointer flex-col items-start justify-center rounded-md px-2 py-2 text-left transition-colors sm:px-4 ${
                                 activeTab === tab.id
                                     ? 'bg-[var(--paper-card)] text-[var(--paper-ink)] shadow-sm'
                                     : 'text-[var(--paper-muted)] hover:text-[var(--paper-ink)]'

@@ -17,7 +17,7 @@ export function BankingPageHeader({ title, description, actions, actionsLayout =
                 className={
                     periodRow
                         ? 'flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between'
-                        : 'flex items-start justify-between gap-4'
+                        : 'flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4'
                 }
             >
                 <div className="min-w-0">
@@ -34,7 +34,7 @@ export function BankingPageHeader({ title, description, actions, actionsLayout =
                         className={
                             periodRow
                                 ? 'flex w-full flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between lg:w-auto lg:min-w-[min(100%,28rem)] lg:flex-1 lg:justify-end'
-                                : 'flex shrink-0 flex-wrap items-center justify-end gap-2'
+                                : 'flex w-full min-w-0 max-w-full flex-wrap items-center justify-start gap-2 sm:w-auto sm:shrink-0 sm:justify-end'
                         }
                     >
                         {actions}

@@ -119,7 +119,7 @@ export const paperBtnPrimary = `${paperBtnBase} bg-[var(--paper-ink)] text-[var(
 export const paperBtnGhost = `${paperBtnBase} border border-[var(--paper-line)] bg-[var(--paper-card)] text-[var(--paper-ink)] hover:bg-[var(--paper-canvas)]`
 export const paperBtnDanger = `${paperBtnBase} bg-[var(--paper-brick)] text-[var(--paper-card)] hover:opacity-90`
 export const paperField =
-    'w-full min-h-[40px] rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm text-[var(--paper-ink)] outline-none transition-colors focus:ring-2 focus:ring-[var(--paper-accent)]/20'
+    'w-full min-h-[44px] rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-base text-[var(--paper-ink)] outline-none transition-colors focus:ring-2 focus:ring-[var(--paper-accent)]/20 sm:min-h-[40px] sm:text-sm'
 
 export function ModalPortal({ children }) {
     return createPortal(children, document.body)
@@ -163,7 +163,7 @@ export function PaperDialog({
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby={titleId}
-                className={`relative mx-4 flex max-h-[90vh] w-full ${maxWidth} flex-col overflow-hidden rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] sm:mx-auto`}
+                className={`relative mx-4 flex max-h-[min(90vh,100dvh)] w-full ${maxWidth} flex-col overflow-hidden rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] sm:mx-auto`}
             >
                 <div className="flex items-start justify-between gap-3 border-b border-[var(--paper-line)] px-5 py-4 sm:px-6">
                     <div className="min-w-0">
