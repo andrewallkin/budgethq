@@ -69,8 +69,21 @@ def test_set_transaction_category_validates():
 def test_set_transaction_hidden_roundtrip():
     db, txn = MagicMock(), MagicMock()
     txn.hidden = False
+    txn.hidden_reviewed_at = None
     db.query.return_value.filter.return_value.first.return_value = txn
     transaction_mutations.set_transaction_hidden(db, 1, 5, True)
     assert txn.hidden is True
+    assert txn.hidden_reviewed_at is None
     transaction_mutations.set_transaction_hidden(db, 1, 5, False)
     assert txn.hidden is False
+
+
+def test_set_transaction_hidden_keeps_reviewed_when_already_hidden():
+    db, txn = MagicMock(), MagicMock()
+    reviewed = object()
+    txn.hidden = True
+    txn.hidden_reviewed_at = reviewed
+    db.query.return_value.filter.return_value.first.return_value = txn
+    transaction_mutations.set_transaction_hidden(db, 1, 5, True)
+    assert txn.hidden is True
+    assert txn.hidden_reviewed_at is reviewed

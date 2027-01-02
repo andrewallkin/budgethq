@@ -98,7 +98,7 @@ http://localhost:8000/api/external
 | `/pending-transactions` | GET | Stored pending charges and annotations | read-only |
 | `/pending-transactions/{pending_key}` | PATCH | Pre-categorise a pending charge, or mark it waiting to be covered | full-access |
 | `/pending-transactions/{pending_key}/dismiss` | POST | Dismiss a stale pending hold | full-access |
-| `/pending-transactions/{pending_key}/restore` | POST | Restore a dismissed or expired hold | full-access |
+| `/pending-transactions/{pending_key}/restore` | POST | Restore a dismissed or expired hold (`400` if it already posted) | full-access |
 | `/transaction-links` | POST | Create a cover (409 + `existing_link_id` on duplicate) | full-access |
 | `/transaction-links/{id}` | PATCH | Change a cover's amount, purchase or credit | full-access |
 | `/transaction-links/{id}` | DELETE | Remove a cover | full-access |
@@ -591,6 +591,7 @@ The updated transaction payload.
 ### Notes
 
 - Hidden rows disappear from listings, Budget Analysis, and budget actuals (unless `include_hidden=true`), and stay hidden across every Investec sync.
+- Setting `hidden: true` on a row that is already hidden and reviewed leaves `hidden_reviewed_at` unchanged. The first hide clears `hidden_reviewed_at` so the row returns to the triage queue. Unhiding always clears `hidden_reviewed_at`.
 - Unhide with `hidden: false` or the **Show hidden** toggle in the Banking transactions list.
 
 ---
@@ -636,7 +637,11 @@ Response shape:
 }
 ```
 
-Dismissed holds keep `description` and `amount` in the payload even though the temporary pending row is removed from the ledger.
+Dismissed holds keep `description` and `amount` in the payload even though the temporary pending row is removed from the ledger. Holds dismissed before snapshot fields existed may return `null` for those fields.
+
+Sync expires dismissed holds the same way as active pending ones when they fall out of the Investec pending feed or age past `pending_hold_expiry_days`. `dismissed_restore_count` counts only non-expired dismissed holds. `POST /pending-transactions/{pending_key}/restore` returns `400` when the annotation is already `applied` (the charge posted); restoring an already-active `pending` hold is a no-op.
+
+When a dismissed hold and a live pending hold from the same merchant could match a posting, the live hold wins and its category, note, and waiting state carry over.
 
 To list debits still waiting, use `GET /transactions?waiting_for_cover=true`. `false` lists everything else.
 

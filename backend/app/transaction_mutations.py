@@ -71,10 +71,11 @@ def paid_into_loan(db, txn) -> bool:
 
 def set_transaction_hidden(db, user_id: int, transaction_id: int, hidden: bool):
     txn = _get_owned_transaction(db, user_id, transaction_id)
+    was_hidden = bool(txn.hidden)
     txn.hidden = bool(hidden)
     if not txn.hidden:
         txn.hidden_reviewed_at = None
-    else:
+    elif not was_hidden:
         txn.hidden_reviewed_at = None
     db.commit()
     db.refresh(txn)

@@ -138,6 +138,12 @@ def upsert_pending_rows(db: Session, user, account, api_transactions) -> int:
                 existing_rows = [row for row in existing_rows if row is not pending_row]
             continue
 
+        if annotation.status == "applied":
+            if pending_row is not None:
+                db.delete(pending_row)
+                existing_rows = [row for row in existing_rows if row is not pending_row]
+            continue
+
         if annotation.status == "dismissed":
             if pending_row is not None:
                 db.delete(pending_row)
@@ -336,6 +342,14 @@ def dismiss_pending(db: Session, user_id: int, pending_key: str) -> dict:
 
 def restore_pending(db: Session, user_id: int, pending_key: str) -> dict:
     annotation = _get_annotation(db, user_id, pending_key)
+    if annotation.status == "applied":
+        raise HTTPException(
+            status_code=400,
+            detail="This hold already posted as a transaction; it cannot be restored as pending",
+        )
+    if annotation.status == "pending":
+        pending_row = _pending_row_for(db, pending_key)
+        return _serialize_annotation(annotation, pending_row)
     annotation.status = "pending"
     annotation.dismissed_at = None
     annotation.restored_at = get_sast_now()
@@ -352,7 +366,7 @@ def _expire_missing_or_stale(db: Session, user, account, seen_keys: set[str]) ->
         .filter(
             models.PendingTransactionAnnotation.user_id == user.id,
             models.PendingTransactionAnnotation.account_id == account.id,
-            models.PendingTransactionAnnotation.status == "pending",
+            models.PendingTransactionAnnotation.status.in_(["pending", "dismissed"]),
         )
         .all()
     )
@@ -390,10 +404,19 @@ def _pending_match_profile(annotation, pending_row):
 
 
 def _best_pending_match(posted_txn, annotations, db):
+    live = [annotation for annotation in annotations if _pending_row_for(db, annotation.pending_key) is not None]
+    match = _best_pending_match_for_profiles(posted_txn, live, db, live_rows=True)
+    if match:
+        return match
+    dismissed = [annotation for annotation in annotations if annotation.status == "dismissed"]
+    return _best_pending_match_for_profiles(posted_txn, dismissed, db, live_rows=False)
+
+
+def _best_pending_match_for_profiles(posted_txn, annotations, db, *, live_rows: bool):
     best = None
     best_score = 0.0
     for annotation in annotations:
-        pending_row = _pending_row_for(db, annotation.pending_key)
+        pending_row = _pending_row_for(db, annotation.pending_key) if live_rows else None
         profile = _pending_match_profile(annotation, pending_row)
         if profile is None:
             continue
