@@ -213,11 +213,26 @@ def apply_pending_annotations_to_posted(db: Session, user, account, posted_txn: 
         db.delete(pending_row)
 
 
+def count_dismissed_pending(db: Session, user_id: int) -> int:
+    return (
+        db.query(models.PendingTransactionAnnotation)
+        .filter(
+            models.PendingTransactionAnnotation.user_id == user_id,
+            models.PendingTransactionAnnotation.status == "dismissed",
+        )
+        .count()
+    )
+
+
 def list_pending_annotations(db: Session, user_id: int, include_dismissed: bool = False) -> list[dict]:
     query = db.query(models.PendingTransactionAnnotation).filter(
         models.PendingTransactionAnnotation.user_id == user_id
     )
-    if not include_dismissed:
+    if include_dismissed:
+        query = query.filter(
+            models.PendingTransactionAnnotation.status.in_(["pending", "dismissed"])
+        )
+    else:
         query = query.filter(models.PendingTransactionAnnotation.status == "pending")
     rows = []
     for annotation in query.all():

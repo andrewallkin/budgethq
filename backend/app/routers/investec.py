@@ -111,6 +111,7 @@ class AccountUpdate(BaseModel):
     is_active: Optional[bool] = None
     reference_name: Optional[str] = None
     account_type: Optional[str] = None
+    is_emergency_fund_account: Optional[bool] = None
 
 
 class LinkedTransactionSummaryResponse(BaseModel):
@@ -144,6 +145,7 @@ class TransactionResponse(BaseModel):
     ai_category_confidence: Optional[float]
     user_corrected: bool
     hidden: bool = False
+    hidden_reviewed_at: Optional[datetime] = None
     waiting_for_cover: bool = False
     waiting_for_cover_note: Optional[str] = None
     budget_period_override: Optional[str] = None
@@ -566,27 +568,18 @@ async def update_account(
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
-    if update.is_primary:
-        check_primary_type(update.account_type or account.account_type)
+    from ..investec_account_settings import patch_investec_account
 
-    # If setting as primary, unset other primary accounts
-    if update.is_primary:
-        db.query(models.InvestecAccount).filter(
-            models.InvestecAccount.user_id == current_user.id,
-            models.InvestecAccount.id != account_id
-        ).update({"is_primary": False})
-
-    if update.is_primary is not None:
-        account.is_primary = update.is_primary
-    if update.account_type is not None:
-        set_investec_account_type(db, current_user, account, update.account_type)
-    if update.is_active is not None:
-        account.is_active = update.is_active
-    if update.reference_name is not None:
-        account.reference_name = update.reference_name
-
-    db.commit()
-    db.refresh(account)
+    account = patch_investec_account(
+        db,
+        current_user,
+        account,
+        is_primary=update.is_primary,
+        is_active=update.is_active,
+        reference_name=update.reference_name,
+        account_type_value=update.account_type,
+        is_emergency_fund_account=update.is_emergency_fund_account,
+    )
 
     return {
         "id": account.id,
@@ -689,6 +682,7 @@ def serialize_transaction(
         ai_category_confidence=transaction.ai_category_confidence,
         user_corrected=transaction.user_corrected,
         hidden=transaction.hidden,
+        hidden_reviewed_at=getattr(transaction, "hidden_reviewed_at", None),
         waiting_for_cover=bool(getattr(transaction, "waiting_for_cover", False)),
         waiting_for_cover_note=getattr(transaction, "waiting_for_cover_note", None),
         budget_period_override=getattr(transaction, "budget_period_override", None),
@@ -745,6 +739,7 @@ async def list_transactions(
     transaction_type: Optional[str] = None,
     include_hidden: bool = False,
     hidden_only: bool = False,
+    hidden_unreviewed_only: bool = False,
     include_pending: bool = False,
     status: Optional[str] = None,
     waiting_for_cover: Optional[bool] = None,
@@ -781,6 +776,7 @@ async def list_transactions(
         transaction_type=transaction_type,
         include_hidden=include_hidden or hidden_only,
         hidden_only=hidden_only,
+        hidden_unreviewed_only=hidden_unreviewed_only,
         include_pending=include_pending,
         status=status,
         waiting_for_cover=waiting_for_cover,
@@ -996,8 +992,14 @@ async def list_pending_transactions_web(
 ):
     from ..pending_transactions import list_pending_annotations
 
+    from ..pending_transactions import count_dismissed_pending
+
     rows = list_pending_annotations(db, current_user.id, include_dismissed=include_dismissed)
-    return {"pending": rows, "count": len(rows)}
+    return {
+        "pending": rows,
+        "count": len(rows),
+        "dismissed_restore_count": count_dismissed_pending(db, current_user.id),
+    }
 
 
 @router.patch("/pending-transactions/{pending_key}")
@@ -1115,13 +1117,9 @@ async def update_transaction(
         set_period_override(db, current_user, transaction_id, update.budget_period_override)
 
     if "note" in provided_fields:
-        txn = db.query(models.BankTransaction).filter(
-            models.BankTransaction.id == transaction_id,
-            models.BankTransaction.user_id == current_user.id,
-        ).first()
-        if txn:
-            txn.note = update.note or None
-            db.commit()
+        from ..transaction_notes import set_transaction_note
+
+        set_transaction_note(db, current_user.id, transaction_id, update.note)
 
     if update.create_rule and "category" in provided_fields:
         txn = db.query(models.BankTransaction).filter(
@@ -1190,6 +1188,70 @@ async def dismiss_duplicate_warning(
     """Mark this row as a genuine transaction, not a second copy."""
     transaction = clear_duplicate_warning(db, current_user.id, transaction_id)
     return serialize_transactions(db, current_user.id, [transaction])[0]
+
+
+class TransactionNoteUpdate(BaseModel):
+    note: Optional[str] = None
+
+
+@router.patch("/transactions/{transaction_id}/note", response_model=TransactionResponse)
+async def patch_transaction_note_web(
+    transaction_id: int,
+    body: TransactionNoteUpdate,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Set or clear the general transaction note without changing budget period."""
+    from ..transaction_notes import set_transaction_note
+
+    txn = set_transaction_note(db, current_user.id, transaction_id, body.note)
+    return serialize_transactions(db, current_user.id, [txn])[0]
+
+
+class HiddenReviewRequest(BaseModel):
+    transaction_ids: Optional[List[int]] = None
+    action: str = Field(description="keep_hidden or restore")
+
+
+@router.post("/transactions/hidden/review")
+async def review_hidden_transactions_web(
+    body: HiddenReviewRequest,
+    current_user: models.User = Depends(auth.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Keep hidden (mark reviewed) or restore hidden rows. Empty ids marks all unreviewed hidden."""
+    from ..transaction_mutations import mark_hidden_reviewed, restore_hidden_transaction
+
+    action = (body.action or "").strip().lower()
+    if action not in {"keep_hidden", "restore"}:
+        raise HTTPException(status_code=400, detail="action must be keep_hidden or restore")
+
+    if body.transaction_ids is None:
+        rows = (
+            build_transactions_query(
+                db,
+                current_user.id,
+                include_hidden=True,
+                hidden_only=True,
+                hidden_unreviewed_only=True,
+            )
+            .all()
+        )
+        ids = [row.id for row in rows]
+    else:
+        ids = list(body.transaction_ids)
+
+    if action == "keep_hidden":
+        mark_hidden_reviewed(db, current_user.id, ids)
+        return {"action": action, "count": len(ids)}
+    updated = []
+    for txn_id in ids:
+        updated.append(restore_hidden_transaction(db, current_user.id, txn_id))
+    return {
+        "action": action,
+        "count": len(updated),
+        "transactions": serialize_transactions(db, current_user.id, updated),
+    }
 
 
 @router.get("/transactions/{transaction_id}/links", response_model=TransactionLinksResponse)

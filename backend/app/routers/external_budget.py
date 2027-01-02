@@ -208,6 +208,7 @@ async def get_external_transactions(
     include_transfers: Optional[bool] = None,
     include_hidden: bool = False,
     hidden_only: bool = False,
+    hidden_unreviewed_only: bool = False,
     include_pending: bool = False,
     waiting_for_cover: Optional[bool] = None,
     limit: int = Query(100, ge=1, le=500),
@@ -235,7 +236,7 @@ async def get_external_transactions(
         db, current_user.id, from_date=from_date, to_date=to_date, category=category,
         transaction_type=transaction_type, status=status, search=search,
         account_ids=effective_account_ids, include_transfers=resolved_include_transfers,
-        include_hidden=include_hidden, hidden_only=hidden_only,
+        include_hidden=include_hidden, hidden_only=hidden_only, hidden_unreviewed_only=hidden_unreviewed_only,
         include_pending=include_pending, waiting_for_cover=waiting_for_cover, limit=limit, offset=offset,
     )
 
@@ -320,6 +321,90 @@ async def patch_external_transaction_category(
     category = (body or {}).get("category")
     set_transaction_category(db, current_user.id, transaction_id, category)
     return await _serialized_after_mutation(db, current_user.id, transaction_id)
+
+
+@router.patch("/transactions/notes")
+async def patch_external_transaction_notes(
+    body: dict,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    """Batch note updates. Per-item results; max 100 updates per call."""
+    from ..transaction_notes import set_transaction_note
+
+    updates = (body or {}).get("updates") or []
+    if not updates or len(updates) > 100:
+        raise HTTPException(status_code=400, detail="updates must contain 1..100 items")
+    results = []
+    for update in updates:
+        if not isinstance(update, dict):
+            results.append({"id": None, "status": "error", "detail": "update must be an object"})
+            continue
+        txn_id = update.get("id")
+        try:
+            set_transaction_note(db, current_user.id, txn_id, update.get("note"))
+            results.append({"id": txn_id, "status": "ok", "transaction": await _serialized_after_mutation(db, current_user.id, txn_id)})
+        except HTTPException as exc:
+            db.rollback()
+            results.append({"id": txn_id, "status": "error", "detail": str(exc.detail)})
+    return {"results": results}
+
+
+@router.patch("/transactions/{transaction_id}/note")
+async def patch_external_transaction_note(
+    transaction_id: int,
+    body: dict,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    from ..transaction_notes import set_transaction_note
+
+    note = (body or {}).get("note")
+    set_transaction_note(db, current_user.id, transaction_id, note)
+    return await _serialized_after_mutation(db, current_user.id, transaction_id)
+
+
+@router.post("/transactions/hidden/review")
+async def review_external_hidden_transactions(
+    body: dict,
+    current_user: models.User = Depends(auth.get_user_from_external_api_key_write),
+    db: Session = Depends(database.get_db),
+):
+    from ..transaction_mutations import mark_hidden_reviewed, restore_hidden_transaction
+    from ..transaction_query import build_transactions_query
+
+    action = str((body or {}).get("action") or "").strip().lower()
+    if action not in {"keep_hidden", "restore"}:
+        raise HTTPException(status_code=400, detail="action must be keep_hidden or restore")
+    raw_ids = (body or {}).get("transaction_ids")
+    if raw_ids is None:
+        rows = build_transactions_query(
+            db,
+            current_user.id,
+            include_hidden=True,
+            hidden_only=True,
+            hidden_unreviewed_only=True,
+        ).all()
+        ids = [row.id for row in rows]
+    else:
+        ids = list(raw_ids)
+    if action == "keep_hidden":
+        mark_hidden_reviewed(db, current_user.id, ids)
+        return {"action": action, "count": len(ids)}
+    updated = []
+    for txn_id in ids:
+        updated.append(restore_hidden_transaction(db, current_user.id, txn_id))
+    from ..external_transactions import transaction_payload
+    from ..transaction_links import get_links_for_transaction
+
+    return {
+        "action": action,
+        "count": len(updated),
+        "transactions": [
+            transaction_payload(txn, get_links_for_transaction(db, current_user.id, txn.id))
+            for txn in updated
+        ],
+    }
 
 
 @router.patch("/transactions/{transaction_id}/hidden")
@@ -481,8 +566,14 @@ async def get_external_pending_transactions(
 ):
     from ..pending_transactions import list_pending_annotations
 
+    from ..pending_transactions import count_dismissed_pending
+
     rows = list_pending_annotations(db, current_user.id, include_dismissed=include_dismissed)
-    return {"pending": rows, "count": len(rows)}
+    return {
+        "pending": rows,
+        "count": len(rows),
+        "dismissed_restore_count": count_dismissed_pending(db, current_user.id),
+    }
 
 
 @router.patch("/pending-transactions/{pending_key}")

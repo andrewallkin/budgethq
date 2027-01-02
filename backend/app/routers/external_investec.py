@@ -180,7 +180,8 @@ def reconcile_investec_account(
     return reconcile_account(db, current_user, account_id, from_date, to_date)
 
 
-def _account_settings(account: models.InvestecAccount) -> dict[str, Any]:
+def _account_settings(account: models.InvestecAccount, user: models.User | None = None) -> dict[str, Any]:
+    emergency_id = user.emergency_fund_account_id if user is not None else None
     return {
         "account_id": account.id,
         "investec_account_id": account.investec_account_id,
@@ -188,6 +189,7 @@ def _account_settings(account: models.InvestecAccount) -> dict[str, Any]:
         "is_primary": bool(account.is_primary),
         "is_active": bool(account.is_active),
         "account_type": account_type(account),
+        "is_emergency_fund_account": emergency_id == account.id if emergency_id else False,
     }
 
 
@@ -203,7 +205,7 @@ async def list_account_settings(
         .order_by(models.InvestecAccount.id)
         .all()
     )
-    return {"accounts": [_account_settings(account) for account in accounts]}
+    return {"accounts": [_account_settings(account, current_user) for account in accounts]}
 
 
 @router.patch("/account-settings/{account_id}")
@@ -221,10 +223,24 @@ async def update_account_settings(
     )
     if account is None:
         raise HTTPException(status_code=404, detail="Account not found")
-    set_investec_account_type(db, current_user, account, body.get("account_type"))
-    db.commit()
-    db.refresh(account)
-    return _account_settings(account)
+    from ..investec_account_settings import patch_investec_account
+
+    if not body:
+        raise HTTPException(status_code=400, detail="Provide at least one field to update")
+    raw_type = body.get("account_type")
+    emergency = body.get("is_emergency_fund_account")
+    if emergency is not None and not isinstance(emergency, bool):
+        raise HTTPException(status_code=400, detail="is_emergency_fund_account must be true or false")
+    account = patch_investec_account(
+        db,
+        current_user,
+        account,
+        account_type_value=raw_type if "account_type" in body else None,
+        is_emergency_fund_account=emergency if "is_emergency_fund_account" in body else None,
+        is_primary=body.get("is_primary") if isinstance(body.get("is_primary"), bool) else None,
+        is_active=body.get("is_active") if isinstance(body.get("is_active"), bool) else None,
+    )
+    return _account_settings(account, current_user)
 
 
 @router.get("/accounts")

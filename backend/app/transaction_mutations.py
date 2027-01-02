@@ -9,6 +9,7 @@ from .budget_period import period_key_for, resolve_period_dates
 from .frozen_periods import FIRST_LIVE_PERIOD
 from .transaction_categories import is_valid_category
 from .transaction_links import get_links_for_transaction, uncovered_amount
+from .utils import get_sast_now
 from .transaction_query import daily_account_ids
 
 
@@ -71,6 +72,42 @@ def paid_into_loan(db, txn) -> bool:
 def set_transaction_hidden(db, user_id: int, transaction_id: int, hidden: bool):
     txn = _get_owned_transaction(db, user_id, transaction_id)
     txn.hidden = bool(hidden)
+    if not txn.hidden:
+        txn.hidden_reviewed_at = None
+    else:
+        txn.hidden_reviewed_at = None
+    db.commit()
+    db.refresh(txn)
+    return txn
+
+
+def mark_hidden_reviewed(db, user_id: int, transaction_ids: list[int]):
+    """Keep hidden and mark as reviewed so it leaves the triage queue."""
+    if not transaction_ids:
+        return []
+    rows = (
+        db.query(models.BankTransaction)
+        .filter(
+            models.BankTransaction.user_id == user_id,
+            models.BankTransaction.id.in_(transaction_ids),
+            models.BankTransaction.hidden.is_(True),
+        )
+        .all()
+    )
+    now = get_sast_now()
+    for txn in rows:
+        txn.hidden_reviewed_at = now
+    db.commit()
+    return rows
+
+
+def restore_hidden_transaction(db, user_id: int, transaction_id: int):
+    """Unhide and clear reviewed state."""
+    txn = _get_owned_transaction(db, user_id, transaction_id)
+    if not txn.hidden:
+        raise HTTPException(status_code=400, detail="Transaction is not hidden")
+    txn.hidden = False
+    txn.hidden_reviewed_at = None
     db.commit()
     db.refresh(txn)
     return txn

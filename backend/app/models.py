@@ -672,6 +672,8 @@ class BankTransaction(Base):
     # only inserts newly-seen investec_uuid rows) and excluded from budgets,
     # comparisons, and listings unless explicitly requested.
     hidden = Column(Boolean, nullable=False, server_default="false", default=False)
+    # Set when the user has triaged a hidden row (Keep hidden). Cleared on unhide.
+    hidden_reviewed_at = Column(DateTime(timezone=True), nullable=True)
     # Savings tags were replaced by covers in issue #126. Kept for one release
     # so the conversion can be undone; nothing reads them.
     funded_by_manual_account_id = Column(

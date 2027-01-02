@@ -23,6 +23,7 @@ def build_transactions_query(
     include_transfers: bool = True,
     include_hidden: bool = False,
     hidden_only: bool = False,
+    hidden_unreviewed_only: bool = False,
     include_pending: bool = False,
     status: Optional[str] = None,
     waiting_for_cover: Optional[bool] = None,
@@ -87,6 +88,8 @@ def build_transactions_query(
 
     if hidden_only:
         query = query.filter(models.BankTransaction.hidden.is_(True))
+        if hidden_unreviewed_only:
+            query = query.filter(models.BankTransaction.hidden_reviewed_at.is_(None))
     elif not include_hidden:
         query = query.filter(models.BankTransaction.hidden.isnot(True))
 
@@ -126,10 +129,11 @@ def count_hidden_transactions(
     user_id: int,
     **filters,
 ) -> int:
-    """Count hidden rows that match the same non-hidden listing filters."""
+    """Count hidden rows needing triage (not yet reviewed)."""
     filters = dict(filters)
     filters["include_hidden"] = True
     filters["hidden_only"] = True
+    filters["hidden_unreviewed_only"] = True
     return build_transactions_query(db, user_id, **filters).count()
 
 

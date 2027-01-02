@@ -160,7 +160,7 @@ def test_patch_updates_balance_only():
     assert body["is_emergency_savings"] is True
 
 
-def test_patch_ignores_name_and_emergency_flag():
+def test_patch_ignores_name_but_applies_emergency_flag():
     acct = _account(name="Jar", balance=10.0, emergency=True)
     db = MagicMock()
     db.query.return_value.filter.return_value.first.return_value = acct
@@ -173,7 +173,7 @@ def test_patch_ignores_name_and_emergency_flag():
 
     assert response.status_code == 200
     assert acct.name == "Jar"
-    assert acct.is_emergency_savings is True
+    assert acct.is_emergency_savings is False
     assert acct.balance == 5.0
 
 

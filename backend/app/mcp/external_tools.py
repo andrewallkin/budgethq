@@ -210,6 +210,7 @@ def list_transactions(
     include_transfers: bool | None = None,
     include_hidden: bool = False,
     hidden_only: bool = False,
+    hidden_unreviewed_only: bool = False,
     include_pending: bool = False,
     waiting_for_cover: bool | None = None,
     limit: int = 100,
@@ -233,6 +234,7 @@ def list_transactions(
         include_transfers=include_transfers,
         include_hidden=include_hidden,
         hidden_only=hidden_only,
+        hidden_unreviewed_only=hidden_unreviewed_only,
         include_pending=include_pending,
         waiting_for_cover=waiting_for_cover,
         limit=limit,
@@ -266,6 +268,28 @@ def patch_transaction_hidden(transaction_id: int, hidden: bool) -> dict:
         transaction_id=transaction_id,
         body={"hidden": hidden},
     )
+
+
+def patch_transaction_note(transaction_id: int, note: str | None) -> dict:
+    """Same payload as PATCH /api/external/transactions/{transaction_id}/note."""
+    return invoke_external(
+        external_budget.patch_external_transaction_note,
+        transaction_id=transaction_id,
+        body={"note": note},
+    )
+
+
+def patch_transaction_notes(updates: list[dict]) -> dict:
+    """Same payload as PATCH /api/external/transactions/notes."""
+    return invoke_external(external_budget.patch_external_transaction_notes, body={"updates": updates})
+
+
+def review_hidden_transactions(action: str, transaction_ids: list[int] | None = None) -> dict:
+    """Same payload as POST /api/external/transactions/hidden/review."""
+    body: dict[str, Any] = {"action": action}
+    if transaction_ids is not None:
+        body["transaction_ids"] = transaction_ids
+    return invoke_external(external_budget.review_external_hidden_transactions, body=body)
 
 
 def post_apply_rules(
@@ -351,15 +375,26 @@ def list_account_settings() -> dict:
     return invoke_external(external_investec.list_account_settings)
 
 
-def patch_account_settings(account_id: int, account_type: str) -> dict:
+def patch_account_settings(
+    account_id: int,
+    account_type: str | None = None,
+    is_emergency_fund_account: bool | None = None,
+    is_primary: bool | None = None,
+) -> dict:
     """Same payload as PATCH /api/external/investec/account-settings/{account_id}.
 
     account_type is transactional, savings or loan. It changes current and future budget figures.
-    Set it only when the user says what the account is; never work it out from the name.
+    is_emergency_fund_account marks the savings account used on Emergency Savings (one per user).
+    Set types only when the user says what the account is; never work it out from the name.
     """
-    return invoke_external(
-        external_investec.update_account_settings, account_id=account_id, body={"account_type": account_type}
-    )
+    body = {}
+    if account_type is not None:
+        body["account_type"] = account_type
+    if is_emergency_fund_account is not None:
+        body["is_emergency_fund_account"] = is_emergency_fund_account
+    if is_primary is not None:
+        body["is_primary"] = is_primary
+    return invoke_external(external_investec.update_account_settings, account_id=account_id, body=body)
 
 
 def delete_transaction_link(link_id: int) -> dict:
@@ -397,11 +432,20 @@ def post_manual_account(
     return invoke_external(external_manual_accounts.create_external_manual_account, data=data)
 
 
-def patch_manual_account(account_id: int, balance: float | None = None, account_type: str | None = None) -> dict:
+def patch_manual_account(
+    account_id: int,
+    balance: float | None = None,
+    account_type: str | None = None,
+    is_emergency_savings: bool | None = None,
+) -> dict:
     """Same payload as PATCH /api/external/manual-accounts/{account_id}."""
     from app.routers.external_manual_accounts import ExternalManualAccountUpdate
 
-    data = ExternalManualAccountUpdate(balance=balance, account_type=account_type)
+    data = ExternalManualAccountUpdate(
+        balance=balance,
+        account_type=account_type,
+        is_emergency_savings=is_emergency_savings,
+    )
     return invoke_external(external_manual_accounts.update_external_manual_account, account_id=account_id, data=data)
 
 
@@ -1226,6 +1270,9 @@ TOOL_ROUTE_HANDLERS: dict[str, Callable[..., Any]] = {
     "patch_transactions_categories": external_budget.patch_external_transaction_categories,
     "patch_transaction_category": external_budget.patch_external_transaction_category,
     "patch_transaction_hidden": external_budget.patch_external_transaction_hidden,
+    "patch_transaction_note": external_budget.patch_external_transaction_note,
+    "patch_transaction_notes": external_budget.patch_external_transaction_notes,
+    "review_hidden_transactions": external_budget.review_external_hidden_transactions,
     "post_apply_rules": external_budget.post_external_apply_rules,
     "post_transaction_link": external_budget.post_external_transaction_link,
     "patch_transaction_link": external_budget.patch_external_transaction_link,
@@ -1348,6 +1395,9 @@ def register_external_tools(mcp: FastMCP) -> None:
     mcp.tool(annotations=PATCH)(patch_receiving_account)
     mcp.tool(annotations=PATCH)(patch_account_settings)
     mcp.tool(annotations=PATCH)(patch_transaction_hidden)
+    mcp.tool(annotations=PATCH)(patch_transaction_note)
+    mcp.tool(annotations=PATCH)(patch_transaction_notes)
+    mcp.tool(annotations=WRITE)(review_hidden_transactions)
     mcp.tool(annotations=PATCH)(patch_manual_account)
     mcp.tool(annotations=PATCH)(patch_sheets_portfolio)
     mcp.tool(annotations=PATCH)(update_sheets_holding)
