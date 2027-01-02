@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import axios from 'axios'
 import { Trash2, Eye, EyeOff } from 'lucide-react'
 import BlurredValue from './BlurredValue'
@@ -27,15 +27,17 @@ function DetailRow({ label, children }) {
     )
 }
 
-function QuietAction({ children, onClick, active }) {
+function QuietAction({ children, onClick, active, buttonRef }) {
     return (
         <button
+            ref={buttonRef}
             type="button"
             onClick={onClick}
-            className={`min-h-11 cursor-pointer rounded-md px-2 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/30 ${
+            aria-pressed={active}
+            className={`min-h-11 cursor-pointer rounded-md px-2 text-sm text-[var(--paper-muted)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/30 ${
                 active
-                    ? 'font-medium text-[var(--paper-ink)]'
-                    : 'text-[var(--paper-muted)] hover:text-[var(--paper-ink)]'
+                    ? 'bg-[var(--paper-canvas)] font-medium text-[var(--paper-ink)]'
+                    : 'hover:bg-[var(--paper-canvas)]/60 hover:text-[var(--paper-ink)]'
             }`}
         >
             {children}
@@ -92,6 +94,28 @@ export default function TransactionDetailsModal({
     const [createRule, setCreateRule] = useState(false)
     const [periodError, setPeriodError] = useState('')
     const [periodSaving, setPeriodSaving] = useState(false)
+    const editorPanelRef = useRef(null)
+    const actionRefs = useRef({})
+
+    const closeEditor = (key) => {
+        setActiveEditor(null)
+        requestAnimationFrame(() => actionRefs.current[key]?.focus({ preventScroll: true }))
+    }
+
+    useLayoutEffect(() => {
+        if (!activeEditor || !editorPanelRef.current) return
+        const panel = editorPanelRef.current
+        if (typeof panel.scrollIntoView === 'function') {
+            const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+            panel.scrollIntoView({ block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' })
+        }
+        const focusable = panel.querySelector(
+            'input, select, textarea, button, [href], [tabindex]:not([tabindex="-1"])',
+        )
+        if (focusable && typeof focusable.focus === 'function') {
+            focusable.focus({ preventScroll: true })
+        }
+    }, [activeEditor])
 
     useEffect(() => {
         setActiveEditor(null)
@@ -135,7 +159,13 @@ export default function TransactionDetailsModal({
     }
 
     const openEditor = (key) => {
-        setActiveEditor((current) => (current === key ? null : key))
+        setActiveEditor((current) => {
+            if (current === key) {
+                actionRefs.current[key]?.focus({ preventScroll: true })
+                return null
+            }
+            return key
+        })
         if (key === 'split') {
             const existing = transaction.splits || []
             if (existing.length === 0) {
@@ -227,7 +257,7 @@ export default function TransactionDetailsModal({
             if (createRule) {
                 await axios.post(`/api/investec/transactions/${transaction.id}/create-rule`)
             }
-            setActiveEditor(null)
+            closeEditor('period')
             await onTransactionUpdated?.()
         } catch (err) {
             setPeriodError(err.response?.data?.detail || 'Failed to save budget period')
@@ -247,7 +277,7 @@ export default function TransactionDetailsModal({
             .filter((row) => row.amount > 0)
         if (cleaned.length === 0) {
             await axios.put(`/api/investec/transactions/${transaction.id}/splits`, { splits: [] })
-            setActiveEditor(null)
+            closeEditor('split')
             await onTransactionUpdated?.()
             return
         }
@@ -261,7 +291,7 @@ export default function TransactionDetailsModal({
             return
         }
         await axios.put(`/api/investec/transactions/${transaction.id}/splits`, { splits: cleaned })
-        setActiveEditor(null)
+        closeEditor('split')
         await onTransactionUpdated?.()
     }
 
@@ -438,33 +468,65 @@ export default function TransactionDetailsModal({
 
                 <div className="flex flex-wrap gap-x-1 gap-y-0 border-t border-[var(--paper-line)] pt-2">
                     {isDebit ? (
-                        <QuietAction active={activeEditor === 'split'} onClick={() => openEditor('split')}>
+                        <QuietAction
+                            buttonRef={(node) => {
+                                actionRefs.current.split = node
+                            }}
+                            active={activeEditor === 'split'}
+                            onClick={() => openEditor('split')}
+                        >
                             Split
                         </QuietAction>
                     ) : null}
                     {showCover ? (
-                        <QuietAction active={activeEditor === 'cover'} onClick={() => openEditor('cover')}>
+                        <QuietAction
+                            buttonRef={(node) => {
+                                actionRefs.current.cover = node
+                            }}
+                            active={activeEditor === 'cover'}
+                            onClick={() => openEditor('cover')}
+                        >
                             {coverSummary ? 'Edit cover' : 'Add cover'}
                         </QuietAction>
                     ) : null}
                     {isDebit && isDaily && (transaction.waiting_for_cover || Number(transaction.uncovered_amount) > 0) ? (
-                        <QuietAction active={activeEditor === 'waiting'} onClick={() => openEditor('waiting')}>
+                        <QuietAction
+                            buttonRef={(node) => {
+                                actionRefs.current.waiting = node
+                            }}
+                            active={activeEditor === 'waiting'}
+                            onClick={() => openEditor('waiting')}
+                        >
                             Waiting to be covered
                         </QuietAction>
                     ) : null}
-                    <QuietAction active={activeEditor === 'period'} onClick={() => openEditor('period')}>
-                        {transaction.budget_period_override ? 'Budget period' : 'Change budget period'}
+                    <QuietAction
+                        buttonRef={(node) => {
+                            actionRefs.current.period = node
+                        }}
+                        active={activeEditor === 'period'}
+                        onClick={() => openEditor('period')}
+                    >
+                        Budget period
                     </QuietAction>
-                    <QuietAction active={activeEditor === 'more'} onClick={() => openEditor('more')}>
+                    <QuietAction
+                        buttonRef={(node) => {
+                            actionRefs.current.more = node
+                        }}
+                        active={activeEditor === 'more'}
+                        onClick={() => openEditor('more')}
+                    >
                         More
                     </QuietAction>
                 </div>
 
-                {activeEditor === 'cover' ? (
+                {activeEditor ? (
+                    <div ref={editorPanelRef} className="mt-1">
+                        {activeEditor === 'cover' ? (
                     <div className="space-y-2 rounded-md border border-[var(--paper-line)] p-3">
                         <div className="flex items-center justify-between gap-2">
                             <p className={paperEyebrow}>{isDebit ? 'Cover' : 'What this pays for'}</p>
-                            <button type="button" className={paperBtnGhost} onClick={() => setActiveEditor(null)}>
+                            <button type="button" className={paperBtnGhost} onClick={() => closeEditor('cover')}>
                                 Cancel
                             </button>
                         </div>
@@ -476,13 +538,13 @@ export default function TransactionDetailsModal({
                             onPickerToggle={setShowLinkPicker}
                         />
                     </div>
-                ) : null}
+                        ) : null}
 
-                {activeEditor === 'waiting' ? (
+                        {activeEditor === 'waiting' ? (
                     <div className="space-y-2 rounded-md border border-[var(--paper-line)] p-3">
                         <div className="flex items-center justify-between gap-2">
                             <p className={paperEyebrow}>Waiting to be covered</p>
-                            <button type="button" className={paperBtnGhost} onClick={() => setActiveEditor(null)}>
+                            <button type="button" className={paperBtnGhost} onClick={() => closeEditor('waiting')}>
                                 Cancel
                             </button>
                         </div>
@@ -492,17 +554,17 @@ export default function TransactionDetailsModal({
                             onSave={async (values) => {
                                 await axios.patch(`/api/investec/transactions/${transaction.id}`, values)
                                 await onTransactionUpdated?.()
-                                if (values.waiting_for_cover === false) setActiveEditor(null)
+                                if (values.waiting_for_cover === false) closeEditor('waiting')
                             }}
                         />
                     </div>
-                ) : null}
+                        ) : null}
 
-                {activeEditor === 'period' ? (
+                        {activeEditor === 'period' ? (
                     <div className="space-y-2 rounded-md border border-[var(--paper-line)] p-3">
                         <div className="flex items-center justify-between gap-2">
                             <p className={paperEyebrow}>Budget period</p>
-                            <button type="button" className={paperBtnGhost} onClick={() => setActiveEditor(null)}>
+                            <button type="button" className={paperBtnGhost} onClick={() => closeEditor('period')}>
                                 Cancel
                             </button>
                         </div>
@@ -526,13 +588,13 @@ export default function TransactionDetailsModal({
                             </button>
                         </form>
                     </div>
-                ) : null}
+                        ) : null}
 
-                {activeEditor === 'split' ? (
+                        {activeEditor === 'split' ? (
                     <div className="space-y-2 rounded-md border border-[var(--paper-line)] p-3">
                         <div className="flex items-center justify-between gap-2">
                             <p className={paperEyebrow}>Split</p>
-                            <button type="button" className={paperBtnGhost} onClick={() => setActiveEditor(null)}>
+                            <button type="button" className={paperBtnGhost} onClick={() => closeEditor('split')}>
                                 Cancel
                             </button>
                         </div>
@@ -581,13 +643,13 @@ export default function TransactionDetailsModal({
                             </button>
                         </div>
                     </div>
-                ) : null}
+                        ) : null}
 
-                {activeEditor === 'more' ? (
+                        {activeEditor === 'more' ? (
                     <div className="space-y-2 rounded-md border border-[var(--paper-line)] p-3">
                         <div className="flex items-center justify-between gap-2">
                             <p className={paperEyebrow}>More options</p>
-                            <button type="button" className={paperBtnGhost} onClick={() => setActiveEditor(null)}>
+                            <button type="button" className={paperBtnGhost} onClick={() => closeEditor('more')}>
                                 Cancel
                             </button>
                         </div>
@@ -596,6 +658,8 @@ export default function TransactionDetailsModal({
                         ) : (
                             <p className="text-sm text-[var(--paper-muted)]">Receiving account applies to posted debits.</p>
                         )}
+                    </div>
+                        ) : null}
                     </div>
                 ) : null}
 

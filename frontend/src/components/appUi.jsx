@@ -98,9 +98,9 @@ export const paperDivider = 'divide-y divide-[var(--paper-line)]'
 export const paperBackLink =
     'inline-flex cursor-pointer items-center gap-1 rounded-md py-1 pr-2 text-sm font-medium text-[var(--paper-muted)] transition-colors duration-200 hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)]'
 export const paperIconBtn =
-    'inline-flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center rounded-md text-[var(--paper-muted)] transition-colors duration-200 hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/20 disabled:cursor-not-allowed disabled:opacity-50'
+    'inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-md text-[var(--paper-muted)] transition-colors duration-200 hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/20 disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-[40px] lg:min-w-[40px]'
 export const paperIconBtnDanger =
-    'inline-flex min-h-[40px] min-w-[40px] cursor-pointer items-center justify-center rounded-md text-[var(--paper-brick)] transition-colors duration-200 hover:bg-[var(--paper-brick)]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/20 disabled:cursor-not-allowed disabled:opacity-50'
+    'inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-md text-[var(--paper-brick)] transition-colors duration-200 hover:bg-[var(--paper-brick)]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/20 disabled:cursor-not-allowed disabled:opacity-50 lg:min-h-[40px] lg:min-w-[40px]'
 export const paperTableHead =
     'border-b border-[var(--paper-line)] text-left text-xs font-medium uppercase tracking-wider text-[var(--paper-muted)]'
 export const paperTableRow =
@@ -119,7 +119,7 @@ export const paperBtnPrimary = `${paperBtnBase} bg-[var(--paper-ink)] text-[var(
 export const paperBtnGhost = `${paperBtnBase} border border-[var(--paper-line)] bg-[var(--paper-card)] text-[var(--paper-ink)] hover:bg-[var(--paper-canvas)]`
 export const paperBtnDanger = `${paperBtnBase} bg-[var(--paper-brick)] text-[var(--paper-card)] hover:opacity-90`
 export const paperField =
-    'w-full min-h-[44px] rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-base text-[var(--paper-ink)] outline-none transition-colors focus:ring-2 focus:ring-[var(--paper-accent)]/20 sm:min-h-[40px] sm:text-sm'
+    'w-full min-h-[44px] rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-base text-[var(--paper-ink)] outline-none transition-colors focus:ring-2 focus:ring-[var(--paper-accent)]/20 lg:min-h-[40px] lg:text-sm'
 
 export function ModalPortal({ children }) {
     return createPortal(children, document.body)

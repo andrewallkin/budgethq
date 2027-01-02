@@ -80,19 +80,26 @@ export default function HiddenTransactionsReview({ open, onClose, onChanged, onO
         }
     }
 
+    const unreviewedCount = rows.filter((txn) => txn.needsReview).length
+    const onlyDuplicates = unreviewedCount === 0 && duplicates.length > 0
+
     return (
         <PaperDialog
             open={open}
             onClose={onClose}
-            title="Review hidden"
-            description="Triage hidden copies and duplicate warnings. This does not change budget figures."
+            title={onlyDuplicates && rows.length === 0 ? 'Possible duplicates' : 'Review hidden'}
+            description={
+                onlyDuplicates && rows.length === 0
+                    ? 'These visible rows may match a hidden transaction. Resolving a warning does not change budget figures.'
+                    : 'Triage hidden copies and duplicate warnings. This does not change budget figures.'
+            }
             maxWidth="max-w-xl"
             footer={
                 <>
                     <button type="button" className={paperBtnGhost} onClick={onClose}>
                         Close
                     </button>
-                    {rows.some((txn) => txn.needsReview) ? (
+                    {unreviewedCount > 0 ? (
                         <button
                             type="button"
                             disabled={busy}
@@ -116,7 +123,9 @@ export default function HiddenTransactionsReview({ open, onClose, onChanged, onO
                 <section className="mb-6">
                     <p className={paperEyebrow}>Possible duplicates on visible rows</p>
                     <ul className="mt-2 space-y-2">
-                        {duplicates.map((txn) => (
+                        {duplicates.map((txn) => {
+                            const linkedId = txn.duplicate_of_id ?? txn.possible_duplicate_of_id
+                            return (
                             <li
                                 key={txn.id}
                                 className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--paper-line)] p-3"
@@ -124,7 +133,16 @@ export default function HiddenTransactionsReview({ open, onClose, onChanged, onO
                                 <div className="min-w-0">
                                     <p className="text-sm text-[var(--paper-ink)]">{txn.description}</p>
                                     <p className="text-xs text-[var(--paper-muted)]">
+                                        {formatDateSafe(txn.transaction_date, {
+                                            day: 'numeric',
+                                            month: 'short',
+                                            year: 'numeric',
+                                        })}
+                                        {' · '}
                                         {formatCurrency(Math.abs(txn.amount))}
+                                    </p>
+                                    <p className="mt-1 text-xs text-[var(--paper-muted)]">
+                                        May match hidden: {duplicateLabel(linkedId)}
                                     </p>
                                 </div>
                                 <div className="flex flex-wrap gap-2">
@@ -165,7 +183,8 @@ export default function HiddenTransactionsReview({ open, onClose, onChanged, onO
                                     </button>
                                 </div>
                             </li>
-                        ))}
+                            )
+                        })}
                     </ul>
                 </section>
             ) : null}

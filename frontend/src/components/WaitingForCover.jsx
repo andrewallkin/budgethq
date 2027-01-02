@@ -12,6 +12,7 @@ export default function WaitingForCover({
     label = 'Waiting to be covered',
     onSave,
     variant = 'full',
+    chipOnly = false,
 }) {
     const id = useId()
     const [draft, setDraft] = useState(note || '')
@@ -63,19 +64,18 @@ export default function WaitingForCover({
                         {hint}
                     </span>
                 </span>
-                {waiting ? (
+                {waiting && !chipOnly ? (
                     <input
                         type="text"
                         maxLength={255}
                         value={draft}
-                        aria-label="Who or what will pay"
-                        placeholder="Who will pay"
                         aria-label="Cover reason — who will pay"
+                        placeholder="Who will pay"
                         onChange={(event) => setDraft(event.target.value)}
                         onBlur={() => {
                             if (draft !== (note || '')) save(true)
                         }}
-                        className="min-w-0 w-full flex-1 rounded-md border border-[var(--paper-line)] bg-transparent px-2 py-2 text-sm sm:max-w-[12rem]"
+                        className="min-w-0 w-full flex-1 rounded-md border border-[var(--paper-line)] bg-transparent px-2 py-2 text-base sm:max-w-[12rem]"
                     />
                 ) : null}
                 {error ? (

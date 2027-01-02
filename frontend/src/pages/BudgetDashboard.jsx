@@ -893,7 +893,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                     value={item.name}
                     readOnly={readOnly}
                     onChange={(e) => onUpdate(index, 'name', e.target.value)}
-                    className="min-w-0 flex-1 rounded-md border-none bg-transparent px-0 py-1 text-sm font-medium text-[var(--paper-ink)] outline-none transition-all focus:ring-2 focus:ring-[var(--paper-accent)]/20 sm:text-base read-only:cursor-default"
+                    className="min-w-0 flex-1 rounded-md border-none bg-transparent px-0 py-1 text-base font-medium text-[var(--paper-ink)] outline-none transition-all focus:ring-2 focus:ring-[var(--paper-accent)]/20 read-only:cursor-default lg:text-sm"
                 />
                 <QuietMenu
                     value={item.transaction_category || 'uncategorized'}
@@ -921,7 +921,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                         onChange={(e) => onUpdate(index, 'amount', sanitizeAmount(e.target.value))}
                         onFocus={(e) => e.target.select()}
                         onKeyDown={amountKeyDown()}
-                        className="w-full min-w-0 border-none bg-transparent py-1 text-right text-sm tabular-nums text-[var(--paper-ink)] outline-none sm:text-base read-only:cursor-default"
+                        className="w-full min-w-0 border-none bg-transparent py-1 text-right text-base tabular-nums text-[var(--paper-ink)] outline-none read-only:cursor-default lg:text-sm"
                     />
                 </BlurredValue>
                 <span className="w-8 shrink-0 text-right text-xs text-[var(--paper-muted)]">/mo</span>
@@ -1016,7 +1016,7 @@ const CategoryList = ({ items, netIncome, onAdd, onUpdate, onRemove, onMove, rea
                         onChange={(e) => setNewAmount(sanitizeAmount(e.target.value))}
                         onKeyDown={amountKeyDown(() => handleAdd())}
                         onFocus={(e) => e.target.select()}
-                        className="w-full border-none bg-transparent py-1 text-right text-sm tabular-nums text-[var(--paper-ink)] outline-none"
+                        className="w-full border-none bg-transparent py-1 text-right text-base tabular-nums text-[var(--paper-ink)] outline-none lg:text-sm"
                     />
                 </BlurredValue>
                 <button type="button" onClick={handleAdd} className={btnPrimary}>

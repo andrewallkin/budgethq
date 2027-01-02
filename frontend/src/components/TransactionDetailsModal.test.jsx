@@ -84,7 +84,7 @@ test('split editor opens alone and starts with an empty category', async () => {
     show(debit)
     await userEvent.click(screen.getByRole('button', { name: 'Split' }))
     expect(screen.getByLabelText('Split category 1').value).toBe('')
-    await userEvent.click(screen.getByRole('button', { name: 'Change budget period' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Budget period' }))
     expect(screen.queryByLabelText('Split amount 1')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Split' }))
     await userEvent.type(screen.getByLabelText('Split amount 1'), '344')

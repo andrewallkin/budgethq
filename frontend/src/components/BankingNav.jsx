@@ -1,4 +1,5 @@
-import { NavLink } from 'react-router-dom'
+import { useEffect, useRef } from 'react'
+import { NavLink, useLocation } from 'react-router-dom'
 import { paperEyebrow, paperTitle } from './appUi'
 
 const NAV_ITEMS = [
@@ -56,8 +57,19 @@ export function BankingLoading({ title, message = 'Loading…', actions }) {
 }
 
 export default function BankingNav({ className = '' }) {
+    const location = useLocation()
+    const navRef = useRef(null)
+
+    useEffect(() => {
+        const nav = navRef.current
+        if (!nav) return
+        const active = nav.querySelector('[aria-current="page"]')
+        active?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }, [location.pathname])
+
     return (
         <nav
+            ref={navRef}
             className={`banking-nav-scroll -mx-1 overflow-x-auto px-1 ${className}`.trim()}
             aria-label="Banking sections"
         >

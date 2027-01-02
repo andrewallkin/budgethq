@@ -12,7 +12,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
 
 from app import models  # noqa: E402
-from app.auth import get_password_hash  # noqa: E402
+from app.auth import create_external_api_key_material, get_password_hash  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
 from app.utils import get_sast_now  # noqa: E402
 
@@ -160,6 +160,13 @@ def main() -> None:
             db.flush()
         else:
             user.budget_period_start_day = 20
+
+        write_key, write_prefix, write_hash = create_external_api_key_material()
+        ro_key, ro_prefix, ro_hash = create_external_api_key_material()
+        user.external_api_key_prefix = write_prefix
+        user.external_api_key_hash = write_hash
+        user.external_api_key_ro_prefix = ro_prefix
+        user.external_api_key_ro_hash = ro_hash
 
         daily = _upsert_account(
             db,
@@ -570,6 +577,8 @@ def main() -> None:
 
         db.commit()
         print(f"Seeded user {args.username} (password: {args.password})")
+        print(f"  external write API key: {write_key}")
+        print(f"  external read-only API key: {ro_key}")
         print(f"  accounts: daily={daily.id}, savings={savings.id}, loan={loan.id}, unset={unset.id}")
         print(f"  sample split txn id={split_parent.id}, covered debit={cover_debit.id}")
     finally:

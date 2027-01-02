@@ -21,6 +21,8 @@ docker compose -f docker-compose.banking-ui-test.yml exec backend uv run python 
 - Username: `banking-ui-test`
 - Password: `banking-ui-test-password`
 
+Re-run the seed script after migrations to refresh data. It prints one **write** and one **read-only** `bhq_` API key for that user (local stack only).
+
 ## Tear down
 
 ```bash
