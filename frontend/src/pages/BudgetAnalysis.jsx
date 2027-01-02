@@ -42,13 +42,6 @@ const SPEND_BREAKDOWN_COLORS = [
     PAPER_BUDGET_COLORS.Unallocated,
 ]
 
-function formatPeriodRange(fromDate, toDate) {
-    const from = new Date(fromDate)
-    const to = new Date(toDate)
-    const opts = { day: 'numeric', month: 'short', year: 'numeric' }
-    return `${from.toLocaleDateString('en-ZA', opts)} – ${to.toLocaleDateString('en-ZA', opts)}`
-}
-
 function formatTxnDate(value) {
     if (!value) return '—'
     return new Date(value).toLocaleDateString('en-ZA', { day: 'numeric', month: 'short', year: 'numeric' })
@@ -329,20 +322,32 @@ export default function BudgetAnalysis() {
         await Promise.all([showTransaction(openTransaction.id), loadFigures(selectedMonth)])
     }
 
-    const periodActions = selectedMonth ? (
+    const periodSwitcher = selectedMonth ? (
         <PeriodSwitcher
             value={selectedMonth}
             isCurrent={selectedMonth === currentPeriodKey}
             onChange={setSelectedMonth}
             onCurrent={goToCurrentPeriod}
             periodRange={figures?.period}
-            customDates={Boolean(figures?.period.custom)}
+            customDates={Boolean(figures?.period?.custom)}
+            showDateCaption
+            allowEdit={!figures?.frozen}
             onSaveDates={figures && !figures.frozen && !loading ? async (dates) => {
                 const [year, month] = selectedMonth.split('-').map(Number)
                 await axios.patch(`/api/budget/period/${year}/${month}/dates`, dates)
                 await loadFigures(selectedMonth)
             } : null}
         />
+    ) : null
+
+    const periodActions = periodSwitcher ? (
+        <>
+            <div className="flex flex-1 justify-center lg:justify-start">{periodSwitcher}</div>
+            <button type="button" onClick={() => setExporting(true)} className={`${paperBtnGhost} w-full shrink-0 sm:w-auto`}>
+                <Download className="h-4 w-4" aria-hidden="true" />
+                Export PDF
+            </button>
+        </>
     ) : null
 
     if (!selectedMonth || loading) {
@@ -466,19 +471,9 @@ export default function BudgetAnalysis() {
         <div className="mx-auto max-w-[1080px] space-y-8">
             <BankingPageHeader
                 title="Budget analysis"
-                description={[
-                    `${formatPeriodRange(figures.period.from_date, figures.period.to_date)}.`,
-                    figures.frozen ? '' : budgetPlanStatus(plan, { includeSaved: false }),
-                ].filter(Boolean).join(' ')}
-                actions={
-                    <>
-                        {periodActions}
-                        <button type="button" onClick={() => setExporting(true)} className={paperBtnGhost}>
-                            <Download className="h-4 w-4" aria-hidden="true" />
-                            Export PDF
-                        </button>
-                    </>
-                }
+                description={figures.frozen ? undefined : budgetPlanStatus(plan, { includeSaved: false })}
+                actions={periodActions}
+                actionsLayout="periodRow"
             />
 
             {errorCard}
