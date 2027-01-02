@@ -34,27 +34,34 @@ export default function WaitingForCover({
 
     if (variant === 'compact') {
         const chipId = `${id}-chip`
-        const hintId = `${id}-hint`
+        const hint = waiting ? HINT_ON : HINT_OFF
         return (
             <div className="flex flex-wrap items-center gap-2">
-                <button
-                    type="button"
-                    id={chipId}
-                    role="switch"
-                    aria-checked={Boolean(waiting)}
-                    aria-describedby={hintId}
-                    disabled={saving}
-                    onClick={() => save(!waiting)}
-                    className={`min-h-9 cursor-pointer rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40 ${
-                        waiting
-                            ? 'border-[var(--paper-ink)] bg-[var(--paper-ink)] text-[var(--paper-card)]'
-                            : 'border-[var(--paper-line)] text-[var(--paper-muted)] hover:border-[var(--paper-ink)]/40 hover:text-[var(--paper-ink)]'
-                    }`}
-                >
-                    {waiting ? 'Waiting' : 'Wait for cover'}
-                </button>
-                <span id={hintId} className="sr-only">
-                    {waiting ? HINT_ON : HINT_OFF}
+                <span className="relative inline-flex group">
+                    <button
+                        type="button"
+                        id={chipId}
+                        role="switch"
+                        aria-checked={Boolean(waiting)}
+                        aria-describedby={`${id}-hint`}
+                        title={hint}
+                        disabled={saving}
+                        onClick={() => save(!waiting)}
+                        className={`min-h-9 cursor-pointer rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40 ${
+                            waiting
+                                ? 'border-[var(--paper-ink)] bg-[var(--paper-ink)] text-[var(--paper-card)]'
+                                : 'border-[var(--paper-line)] text-[var(--paper-muted)] hover:border-[var(--paper-ink)]/40 hover:text-[var(--paper-ink)]'
+                        }`}
+                    >
+                        {waiting ? 'Waiting' : 'Wait for cover'}
+                    </button>
+                    <span
+                        id={`${id}-hint`}
+                        role="tooltip"
+                        className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1.5 hidden w-56 -translate-x-1/2 rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-2.5 py-2 text-left text-[11px] font-normal leading-snug text-[var(--paper-ink)] shadow-sm group-hover:block group-focus-within:block"
+                    >
+                        {hint}
+                    </span>
                 </span>
                 {waiting ? (
                     <input

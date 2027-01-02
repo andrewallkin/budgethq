@@ -760,7 +760,7 @@ export default function BankTransactions() {
                                 className={showHidden ? paperBtnPrimary : paperBtnGhost}
                             >
                                 <Eye className="h-4 w-4" aria-hidden="true" />
-                                Show hidden{hiddenCount > 0 ? ` (${hiddenCount})` : ''}
+                                Show hidden
                             </button>
                         ) : null}
                         {hiddenCount > 0 ? (
