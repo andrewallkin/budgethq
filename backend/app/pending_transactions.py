@@ -144,11 +144,6 @@ def upsert_pending_rows(db: Session, user, account, api_transactions) -> int:
                 existing_rows = [row for row in existing_rows if row is not pending_row]
             continue
 
-        if annotation.status == "applied":
-            # A second identical same-day hold reuses the pending_key after the first posts.
-            annotation.status = "pending"
-            annotation.matched_transaction_id = None
-
         if annotation.status == "pending" and _is_stale(annotation, pending_row, expiry_days, now):
             annotation.status = "expired"
             if pending_row is not None:

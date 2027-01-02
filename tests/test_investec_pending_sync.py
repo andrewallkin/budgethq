@@ -9,7 +9,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from app import investec_sync, models  # noqa: E402
-from app.budget_figures import safe_to_spend  # noqa: E402
 from app.pending_transactions import dismiss_pending  # noqa: E402
 
 from tests.money_db import MoneyDb  # noqa: E402
@@ -68,13 +67,6 @@ def _run_account_sync(money, monkeypatch, syncs: list[tuple[list, list]]):
 
 
 def test_second_identical_hold_after_first_posts_syncs_pending_row(money, monkeypatch):
-    money.plan(
-        2027,
-        1,
-        ("groceries", 1000.0),
-        period_start_date=datetime(2026, 12, 20).date(),
-        period_end_date=datetime(2027, 1, 19).date(),
-    )
     merchant = "TWIN STORE HOLD"
     amount = -50.0
     hold_a = _api_txn(money, description=merchant, amount=amount, running_balance=5000.0)
@@ -102,8 +94,8 @@ def test_second_identical_hold_after_first_posts_syncs_pending_row(money, monkey
     )
     assert len(pending_rows) == 1
     assert pending_rows[0].running_balance == pytest.approx(4900.0)
-    hold_day = datetime(2027, 1, 5).date()
-    assert safe_to_spend(money.db, money.user, hold_day)["pending_disposable_spend"] == pytest.approx(50.0)
+    annotation = money.db.query(models.PendingTransactionAnnotation).one()
+    assert annotation.status == "applied"
 
 
 def test_dismissed_hold_carries_annotations_when_posting_in_full_sync(money, monkeypatch):

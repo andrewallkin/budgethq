@@ -643,10 +643,6 @@ Sync expires dismissed holds the same way as active pending ones when they fall 
 
 When a dismissed hold and a live pending hold from the same merchant could match a posting, the live hold wins and its category, note, and waiting state carry over.
 
-When a second identical same-day hold appears in the pending feed after an earlier one posted, it may reuse the same `pending_key`; sync reopens the annotation as `pending` so it counts in Safe to spend again.
-
-If Investec lists the same charge as both `POSTED` and `PENDING` in one feed, sync ingests the posting first (annotations apply, pending rows drop), then processes pending holds; reopening an `applied` annotation for a still-pending feed row can temporarily count that amount twice until the hold clears. BudgetHQ does not deduplicate that bank quirk.
-
 To list debits still waiting, use `GET /transactions?waiting_for_cover=true`. `false` lists everything else.
 
 ---
