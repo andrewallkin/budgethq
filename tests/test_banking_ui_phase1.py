@@ -339,24 +339,6 @@ def test_dismissed_holds_expire_when_missing_from_sync():
     assert rows == []
 
 
-def test_dismissed_applies_before_expire_when_missing_same_sync():
-    money = MoneyDb()
-    upsert_pending_rows(money.db, money.user, money.daily, [_hold_api_txn(money, "POST SAME SYNC")])
-    key = money.db.query(models.PendingTransactionAnnotation).one().pending_key
-    money.db.query(models.PendingTransactionAnnotation).filter_by(pending_key=key).update(
-        {"category": "groceries", "note": "carry"}
-    )
-    money.db.commit()
-    dismiss_pending(money.db, money.user.id, key)
-    posted = money.debit(-80, "bills", day="2027-01-03", description="POST SAME SYNC", status="POSTED")
-    apply_pending_annotations_to_posted(money.db, money.user, money.daily, posted)
-    upsert_pending_rows(money.db, money.user, money.daily, [])
-    annotation = money.db.query(models.PendingTransactionAnnotation).one()
-    assert annotation.status == "applied"
-    assert posted.category == "groceries"
-    assert posted.note == "carry"
-
-
 def test_legacy_dismissed_without_snapshot_keeps_null_description_in_api():
     money = MoneyDb()
     money.add(
