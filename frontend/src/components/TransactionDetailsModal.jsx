@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import axios from 'axios'
-import { Trash2, Eye, EyeOff } from 'lucide-react'
+import { Trash2, Eye, EyeOff, ChevronDown, ChevronUp } from 'lucide-react'
 import BlurredValue from './BlurredValue'
 import { formatCurrency, formatDateSafe } from '../utils/numberFormatting'
 import CoverEditor from './CoverEditor'
@@ -13,6 +13,7 @@ import {
     paperBtnGhost,
     paperDivider,
     paperEyebrow,
+    paperField,
     paperMoney,
     paperMoneyTone,
 } from './appUi'
@@ -26,11 +27,36 @@ function DetailRow({ label, children }) {
     )
 }
 
+function Disclosure({ title, open, onToggle, children, visibleWhenCollapsed = null }) {
+    return (
+        <div className="rounded-md border border-[var(--paper-line)]">
+            <button
+                type="button"
+                onClick={onToggle}
+                aria-expanded={open}
+                className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-sm font-medium text-[var(--paper-ink)]"
+            >
+                <span>{title}</span>
+                {open ? <ChevronUp className="h-4 w-4 shrink-0" aria-hidden /> : <ChevronDown className="h-4 w-4 shrink-0" aria-hidden />}
+            </button>
+            {!open && visibleWhenCollapsed ? (
+                <div className="border-t border-[var(--paper-line)] px-3 py-2 text-sm text-[var(--paper-muted)]">
+                    {visibleWhenCollapsed}
+                </div>
+            ) : null}
+            {open ? <div className="border-t border-[var(--paper-line)] p-3">{children}</div> : null}
+        </div>
+    )
+}
+
+const EMPTY_SPLIT = { amount: '', category: '' }
+
 export default function TransactionDetailsModal({
     isOpen,
     onClose,
     transaction,
     account,
+    accounts = [],
     onDelete,
     deletingId,
     onTransactionUpdated,
@@ -42,37 +68,64 @@ export default function TransactionDetailsModal({
     const [hideError, setHideError] = useState('')
     const [periodOverride, setPeriodOverride] = useState('')
     const [splitRows, setSplitRows] = useState([])
+    const [splitEditing, setSplitEditing] = useState(false)
     const [splitError, setSplitError] = useState('')
     const [note, setNote] = useState('')
+    const [savedNote, setSavedNote] = useState('')
+    const [noteSaving, setNoteSaving] = useState(false)
+    const [noteMessage, setNoteMessage] = useState('')
+    const [noteError, setNoteError] = useState('')
     const [createRule, setCreateRule] = useState(false)
     const [periodError, setPeriodError] = useState('')
+    const [periodSaving, setPeriodSaving] = useState(false)
+    const [moreOpen, setMoreOpen] = useState(false)
+    const [waitingOpen, setWaitingOpen] = useState(false)
+    const [periodOpen, setPeriodOpen] = useState(false)
 
     useEffect(() => {
         setPeriodOverride(transaction?.budget_period_override || '')
-        setNote(transaction?.note || '')
+        const n = transaction?.note || ''
+        setNote(n)
+        setSavedNote(n)
         const existing = transaction?.splits || []
         setSplitRows(
             existing.length > 0
                 ? existing.map((split) => ({
                     amount: String(split.amount ?? ''),
-                    category: split.category || 'groceries',
+                    category: split.category || '',
                 }))
-                : [
-                    { amount: '', category: transaction?.category && EXPENSE_CATEGORIES.includes(transaction.category) ? transaction.category : 'groceries' },
-                    { amount: '', category: 'household_home' },
-                ]
+                : [{ ...EMPTY_SPLIT }, { ...EMPTY_SPLIT }],
         )
+        setSplitEditing(false)
         setSplitError('')
         setCreateRule(false)
-    }, [transaction?.id, transaction?.budget_period_override, transaction?.note, transaction?.splits, transaction?.category])
+        setNoteMessage('')
+        setNoteError('')
+        setWaitingOpen(Boolean(transaction?.waiting_for_cover))
+        setPeriodOpen(Boolean(transaction?.budget_period_override))
+        setMoreOpen(
+            Boolean(
+                transaction?.receiving_account_id
+                || (transaction?.receiving_account_source === 'user' && !transaction?.receiving_account_id),
+            ),
+        )
+    }, [transaction?.id, transaction?.budget_period_override, transaction?.note, transaction?.splits, transaction?.category, transaction?.waiting_for_cover, transaction?.receiving_account_id, transaction?.receiving_account_source])
 
     if (!transaction) return null
+
+    const noteDirty = note !== savedNote
+    const requestClose = () => {
+        if (noteDirty) {
+            const ok = window.confirm('You have an unsaved note. Close without saving?')
+            if (!ok) return
+        }
+        onClose()
+    }
 
     const isCredit = transaction.transaction_type === 'CREDIT'
     const isDebit = transaction.transaction_type === 'DEBIT'
     const confidence = transaction.ai_category_confidence
     const isCovered = Boolean(transaction.linked_credits?.length || transaction.linked_debits?.length)
-    // Only the daily account can have covers.
     const isDaily = primaryAccountId == null || transaction.account_id === primaryAccountId
 
     const confidenceTone =
@@ -83,6 +136,22 @@ export default function TransactionDetailsModal({
               : confidence >= 0.5
                 ? 'text-[var(--paper-accent)]'
                 : 'text-[var(--paper-brick)]'
+
+    const receivingAccount = accounts.find((a) => a.id === transaction.receiving_account_id)
+    const receivingLabel = (() => {
+        if (transaction.receiving_account_source === 'auto' && receivingAccount) {
+            const name = receivingAccount.reference_name || receivingAccount.account_name
+            return `Moved to: ${name}, automatic`
+        }
+        if (transaction.receiving_account_source === 'user' && receivingAccount) {
+            const name = receivingAccount.reference_name || receivingAccount.account_name
+            return `Moved to: ${name}`
+        }
+        if (transaction.receiving_account_source === 'user' && !transaction.receiving_account_id) {
+            return 'Not your own account'
+        }
+        return null
+    })()
 
     const handleNotDuplicate = async () => {
         setHideError('')
@@ -109,106 +178,201 @@ export default function TransactionDetailsModal({
         }
     }
 
+    const saveNote = async () => {
+        setNoteSaving(true)
+        setNoteError('')
+        setNoteMessage('')
+        try {
+            await axios.patch(`/api/investec/transactions/${transaction.id}/note`, { note: note || null })
+            setSavedNote(note)
+            setNoteMessage(note ? 'Note saved.' : 'Note cleared.')
+            await onTransactionUpdated?.()
+        } catch (err) {
+            setNoteError(err.response?.data?.detail || 'Could not save the note.')
+        } finally {
+            setNoteSaving(false)
+        }
+    }
+
+    const savePeriod = async (event) => {
+        event.preventDefault()
+        setPeriodSaving(true)
+        setPeriodError('')
+        try {
+            await axios.patch(`/api/investec/transactions/${transaction.id}`, {
+                budget_period_override: periodOverride || null,
+            })
+            if (createRule) {
+                await axios.post(`/api/investec/transactions/${transaction.id}/create-rule`)
+            }
+            await onTransactionUpdated?.()
+        } catch (err) {
+            setPeriodError(err.response?.data?.detail || 'Failed to save budget period')
+        } finally {
+            setPeriodSaving(false)
+        }
+    }
+
+    const saveSplits = async () => {
+        setSplitError('')
+        const total = Math.abs(Number(transaction.amount) || 0)
+        const cleaned = splitRows
+            .map((row) => ({
+                amount: Number(row.amount) || 0,
+                category: row.category,
+            }))
+            .filter((row) => row.amount > 0)
+        if (cleaned.length === 0) {
+            await axios.put(`/api/investec/transactions/${transaction.id}/splits`, { splits: [] })
+            setSplitEditing(false)
+            await onTransactionUpdated?.()
+            return
+        }
+        if (cleaned.some((row) => !row.category)) {
+            setSplitError('Choose a category for each split amount.')
+            return
+        }
+        const allocated = cleaned.reduce((sum, row) => sum + row.amount, 0)
+        if (Math.abs(allocated - total) > 0.01) {
+            setSplitError(`Split amounts must add up to ${formatCurrency(total)}.`)
+            return
+        }
+        await axios.put(`/api/investec/transactions/${transaction.id}/splits`, { splits: cleaned })
+        setSplitEditing(false)
+        await onTransactionUpdated?.()
+    }
+
     const displayAmount =
         isDebit && isCovered ? Number(transaction.uncovered_amount) : Math.abs(transaction.amount)
-
     const signedAmount = isCredit ? Math.abs(Number(displayAmount) || 0) : -Math.abs(Number(displayAmount) || 0)
     const categoryLabel = transaction.category
         ? CATEGORY_LABELS[transaction.category] || transaction.category
         : 'Uncategorized'
+    const hasSplits = (transaction.splits || []).length > 0
 
     return (
-        <>
-            <PaperDialog
-                open={isOpen}
-                onClose={onClose}
-                title={transaction.description}
-                description={account?.reference_name || account?.account_name || undefined}
-                maxWidth="max-w-lg"
-                closeOnEscape={!showLinkPicker}
-                disableClose={showLinkPicker}
-                footer={
-                    <>
-                        {onDelete ? (
-                            <button
-                                type="button"
-                                onClick={() => onDelete(transaction)}
-                                disabled={deletingId === transaction.id}
-                                className={paperBtnDanger}
-                            >
-                                <Trash2 className="h-4 w-4" aria-hidden="true" />
-                                {deletingId === transaction.id ? 'Deleting…' : 'Delete'}
-                            </button>
-                        ) : null}
+        <PaperDialog
+            open={isOpen}
+            onClose={requestClose}
+            title={transaction.description}
+            description={account?.reference_name || account?.account_name || undefined}
+            maxWidth="max-w-lg"
+            closeOnEscape={!showLinkPicker && !noteDirty}
+            disableClose={showLinkPicker}
+            footer={
+                <>
+                    {onDelete ? (
                         <button
                             type="button"
-                            onClick={handleToggleHidden}
-                            disabled={hiding}
-                            className={paperBtnGhost}
+                            onClick={() => onDelete(transaction)}
+                            disabled={deletingId === transaction.id}
+                            className={paperBtnDanger}
                         >
-                            {transaction.hidden ? (
-                                <Eye className="h-4 w-4" aria-hidden="true" />
-                            ) : (
-                                <EyeOff className="h-4 w-4" aria-hidden="true" />
-                            )}
-                            {hiding ? 'Saving…' : transaction.hidden ? 'Unhide' : 'Hide'}
+                            <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            {deletingId === transaction.id ? 'Deleting…' : 'Delete'}
                         </button>
-                        <button type="button" onClick={onClose} className={`${paperBtnGhost} sm:ml-auto`}>
-                            Close
-                        </button>
-                    </>
-                }
-            >
-                <div className="space-y-6">
-                    {transaction.possible_duplicate_of_id ? (
-                        <div className="rounded-md border border-[var(--paper-brick)]/40 p-4">
-                            <p className="text-sm font-medium text-[var(--paper-brick)]">Possible duplicate</p>
-                            <p className="mt-1 text-sm text-[var(--paper-muted)]">
-                                Another stored transaction has the same amount and nearly the same date. If this is a copy, hide it.
-                            </p>
-                            <div className="mt-3 flex flex-wrap gap-2">
-                                <button
-                                    type="button"
-                                    className={paperBtnGhost}
-                                    onClick={() => onOpenTransaction?.(transaction.possible_duplicate_of_id)}
-                                >
-                                    View the other one
-                                </button>
-                                <button type="button" className={paperBtnGhost} onClick={handleNotDuplicate}>
-                                    Not a duplicate
-                                </button>
-                            </div>
-                        </div>
                     ) : null}
-                    <div className="rounded-md border border-[var(--paper-line)] bg-[var(--paper-canvas)] p-4">
-                        <p className={paperEyebrow}>
-                            {isDebit && isCovered ? 'Left after covers' : 'Amount'}
-                        </p>
-                        <BlurredValue>
-                            <p className={`mt-1 text-2xl ${paperMoney} ${paperMoneyTone(signedAmount)}`}>
-                                {isCredit ? '+' : '-'}
-                                {formatCurrency(displayAmount)}
-                            </p>
-                        </BlurredValue>
-                        {isDebit && isCovered && (
-                            <p className="mt-1 text-xs text-[var(--paper-muted)]">
-                                Posted:{' '}
-                                <BlurredValue>{formatCurrency(Math.abs(transaction.amount))}</BlurredValue>
-                            </p>
+                    <button
+                        type="button"
+                        onClick={handleToggleHidden}
+                        disabled={hiding}
+                        className={paperBtnGhost}
+                    >
+                        {transaction.hidden ? (
+                            <Eye className="h-4 w-4" aria-hidden="true" />
+                        ) : (
+                            <EyeOff className="h-4 w-4" aria-hidden="true" />
                         )}
-                    </div>
+                        {hiding ? 'Saving…' : transaction.hidden ? 'Unhide' : 'Hide'}
+                    </button>
+                    <button type="button" onClick={requestClose} className={`${paperBtnGhost} sm:ml-auto`}>
+                        Close
+                    </button>
+                </>
+            }
+        >
+            <div className="space-y-5">
+                <div className="rounded-md border border-[var(--paper-line)] bg-[var(--paper-canvas)] p-4">
+                    <p className={paperEyebrow}>{isDebit && isCovered ? 'Left after covers' : 'Amount'}</p>
+                    <BlurredValue>
+                        <p className={`mt-1 text-2xl ${paperMoney} ${paperMoneyTone(signedAmount)}`}>
+                            {isCredit ? '+' : '-'}
+                            {formatCurrency(displayAmount)}
+                        </p>
+                    </BlurredValue>
+                </div>
 
-                    {isDaily || isCovered ? (
-                        <CoverEditor
-                            key={transaction.id}
-                            transaction={transaction}
-                            primaryAccountId={primaryAccountId}
-                            onChanged={onTransactionUpdated}
-                            onPickerToggle={setShowLinkPicker}
-                        />
+                <div className={`rounded-md border border-[var(--paper-line)] ${paperDivider}`}>
+                    <DetailRow label="Category">{categoryLabel}</DetailRow>
+                    <DetailRow label="Category source">
+                        {{
+                            rule: 'Rule',
+                            ai: 'AI',
+                            user: 'Manual',
+                            pending: 'Pending',
+                            account: 'Own account',
+                        }[transaction.category_source] || '—'}
+                    </DetailRow>
+                    <DetailRow label="Date">
+                        {formatDateSafe(transaction.transaction_date, {
+                            day: 'numeric',
+                            month: 'long',
+                            year: 'numeric',
+                        })}
+                    </DetailRow>
+                    <DetailRow label="Type">{isCredit ? 'Credit' : 'Debit'}</DetailRow>
+                    <DetailRow label="Status">
+                        <span className={transaction.status === 'PENDING' ? 'text-[var(--paper-accent)]' : ''}>
+                            {transaction.status === 'PENDING' ? 'Pending' : 'Posted'}
+                        </span>
+                    </DetailRow>
+                    <DetailRow label="AI confidence">
+                        <span className={confidenceTone}>
+                            {confidence != null ? `${Math.round(confidence * 100)}%` : '—'}
+                        </span>
+                    </DetailRow>
+                    <DetailRow label="Manually set">{transaction.user_corrected ? 'Yes' : 'No'}</DetailRow>
+                    {receivingLabel ? (
+                        <DetailRow label="Moved to">
+                            <span>{receivingLabel}</span>
+                        </DetailRow>
                     ) : null}
+                    {savedNote ? <DetailRow label="Note">{savedNote}</DetailRow> : null}
+                </div>
 
-                    {isDebit && isDaily && (transaction.waiting_for_cover || Number(transaction.uncovered_amount) > 0) ? (
+                {transaction.possible_duplicate_of_id ? (
+                    <div className="rounded-md border border-[var(--paper-brick)]/40 p-4">
+                        <p className="text-sm font-medium text-[var(--paper-brick)]">Possible duplicate</p>
+                        <div className="mt-3 flex flex-wrap gap-2">
+                            <button type="button" className={paperBtnGhost} onClick={() => onOpenTransaction?.(transaction.possible_duplicate_of_id)}>
+                                View the other one
+                            </button>
+                            <button type="button" className={paperBtnGhost} onClick={handleNotDuplicate}>
+                                Not a duplicate
+                            </button>
+                        </div>
+                    </div>
+                ) : null}
+
+                {isDaily || isCovered ? (
+                    <CoverEditor
+                        key={transaction.id}
+                        transaction={transaction}
+                        primaryAccountId={primaryAccountId}
+                        onChanged={onTransactionUpdated}
+                        onPickerToggle={setShowLinkPicker}
+                    />
+                ) : null}
+
+                {isDebit && isDaily && (transaction.waiting_for_cover || Number(transaction.uncovered_amount) > 0) ? (
+                    <Disclosure
+                        title="Waiting to be covered"
+                        open={waitingOpen}
+                        onToggle={() => setWaitingOpen((v) => !v)}
+                        visibleWhenCollapsed={
+                            transaction.waiting_for_cover ? 'On — left out of Spent for now' : null
+                        }
+                    >
                         <WaitingForCover
                             waiting={transaction.waiting_for_cover}
                             note={transaction.waiting_for_cover_note}
@@ -217,212 +381,159 @@ export default function TransactionDetailsModal({
                                 await onTransactionUpdated?.()
                             }}
                         />
-                    ) : null}
+                    </Disclosure>
+                ) : null}
 
-                    {isDebit && transaction.status !== 'PENDING' ? (
-                        <ReceivingAccount key={`receiving-${transaction.id}`} transaction={transaction} onChanged={onTransactionUpdated} />
-                    ) : null}
+                <section className="space-y-2">
+                    <p className={paperEyebrow}>Note</p>
+                    <input
+                        id="txn-note"
+                        type="text"
+                        maxLength={255}
+                        value={note}
+                        onChange={(e) => setNote(e.target.value)}
+                        className={paperField}
+                        aria-describedby="txn-note-hint"
+                    />
+                    <p id="txn-note-hint" className="text-xs text-[var(--paper-muted)]">
+                        {note.length}/255 characters. Separate from the budget period.
+                    </p>
+                    {noteError ? <p role="alert" className="text-sm text-[var(--paper-brick)]">{noteError}</p> : null}
+                    {noteMessage ? <p className="text-sm text-[var(--paper-olive)]">{noteMessage}</p> : null}
+                    <button type="button" disabled={noteSaving || !noteDirty} className={paperBtnGhost} onClick={saveNote}>
+                        {noteSaving ? 'Saving…' : 'Save note'}
+                    </button>
+                </section>
 
-                    {hideError && (
-                        <p role="alert" className="text-sm text-[var(--paper-brick)]">{hideError}</p>
-                    )}
+                <Disclosure
+                    title="Budget period"
+                    open={periodOpen}
+                    onToggle={() => setPeriodOpen((v) => !v)}
+                    visibleWhenCollapsed={transaction.budget_period_override || null}
+                >
+                    <form className="space-y-2" onSubmit={savePeriod}>
+                        <input
+                            type="month"
+                            value={periodOverride}
+                            onChange={(e) => setPeriodOverride(e.target.value)}
+                            className={paperField}
+                            aria-label="Budget period override"
+                        />
+                        {transaction.user_corrected && transaction.category ? (
+                            <label className="flex items-center gap-2 text-sm">
+                                <input type="checkbox" checked={createRule} onChange={(e) => setCreateRule(e.target.checked)} />
+                                Create rule from this
+                            </label>
+                        ) : null}
+                        {periodError ? <p role="alert" className="text-sm text-[var(--paper-brick)]">{periodError}</p> : null}
+                        <button type="submit" disabled={periodSaving} className={paperBtnGhost}>
+                            {periodSaving ? 'Saving…' : 'Save period override'}
+                        </button>
+                    </form>
+                </Disclosure>
 
-                    {transaction.hidden && (
-                        <p className="text-sm text-[var(--paper-muted)]">
-                            This transaction is hidden from listings and budget totals.
-                        </p>
-                    )}
-
-                    {isDebit && (
-                        <form
-                            className="space-y-2"
-                            onSubmit={async (event) => {
-                                event.preventDefault()
-                                setSplitError('')
-                                const total = Math.abs(Number(transaction.amount) || 0)
-                                const cleaned = splitRows
-                                    .map((row) => ({
-                                        amount: Number(row.amount) || 0,
-                                        category: row.category,
-                                    }))
-                                    .filter((row) => row.amount > 0)
-                                const allocated = cleaned.reduce((sum, row) => sum + row.amount, 0)
-                                if (cleaned.length === 0) {
-                                    try {
-                                        await axios.put(`/api/investec/transactions/${transaction.id}/splits`, { splits: [] })
-                                        await onTransactionUpdated?.()
-                                    } catch (err) {
-                                        setSplitError(err.response?.data?.detail || 'Failed to clear splits')
-                                    }
-                                    return
-                                }
-                                if (Math.abs(allocated - total) > 0.01) {
-                                    setSplitError(`Split amounts must add up to ${formatCurrency(total)}. Remaining ${formatCurrency(total - allocated)}.`)
-                                    return
-                                }
-                                try {
-                                    await axios.put(`/api/investec/transactions/${transaction.id}/splits`, { splits: cleaned })
-                                    await onTransactionUpdated?.()
-                                } catch (err) {
-                                    setSplitError(err.response?.data?.detail || 'Failed to save splits')
-                                }
-                            }}
-                        >
-                            <p className={paperEyebrow}>Split</p>
-                            {splitRows.map((row, index) => (
-                                <div key={`split-${index}`} className="grid grid-cols-1 gap-2 sm:grid-cols-[7rem_1fr]">
-                                    <div>
-                                        <label className="sr-only" htmlFor={`split-amount-${index}`}>Split amount {index + 1}</label>
+                {isDebit ? (
+                    <div className="space-y-2">
+                        {hasSplits && !splitEditing ? (
+                            <div className="rounded-md border border-[var(--paper-line)] p-3 text-sm">
+                                <p className={paperEyebrow}>Split</p>
+                                <ul className="mt-1 space-y-1">
+                                    {transaction.splits.map((split) => (
+                                        <li key={`${split.category}-${split.amount}`}>
+                                            {CATEGORY_LABELS[split.category] || split.category}: {formatCurrency(split.amount)}
+                                        </li>
+                                    ))}
+                                </ul>
+                                <div className="mt-2 flex gap-2">
+                                    <button type="button" className={paperBtnGhost} onClick={() => setSplitEditing(true)}>
+                                        Edit split
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={paperBtnGhost}
+                                        onClick={async () => {
+                                            await axios.put(`/api/investec/transactions/${transaction.id}/splits`, { splits: [] })
+                                            await onTransactionUpdated?.()
+                                        }}
+                                    >
+                                        Remove split
+                                    </button>
+                                </div>
+                            </div>
+                        ) : splitEditing ? (
+                            <div className="space-y-2 rounded-md border border-[var(--paper-line)] p-3">
+                                <p className={paperEyebrow}>Split</p>
+                                {splitRows.map((row, index) => (
+                                    <div key={`split-${index}`} className="grid grid-cols-1 gap-2 sm:grid-cols-[7rem_1fr]">
                                         <input
-                                            id={`split-amount-${index}`}
                                             type="number"
                                             min="0"
                                             step="0.01"
                                             value={row.amount}
-                                            onChange={(e) => setSplitRows((prev) => prev.map((item, i) => i === index ? { ...item, amount: e.target.value } : item))}
-                                            onBlur={() => {
-                                                const total = Math.abs(Number(transaction.amount) || 0)
-                                                const allocated = splitRows.reduce((sum, item) => sum + (Number(item.amount) || 0), 0)
-                                                if (allocated > 0 && Math.abs(allocated - total) > 0.01) {
-                                                    setSplitError(`Remaining ${formatCurrency(total - allocated)}`)
-                                                } else {
-                                                    setSplitError('')
-                                                }
-                                            }}
+                                            onChange={(e) =>
+                                                setSplitRows((prev) =>
+                                                    prev.map((item, i) => (i === index ? { ...item, amount: e.target.value } : item)),
+                                                )
+                                            }
                                             placeholder="Amount"
-                                            className="w-full rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm"
+                                            className={paperField}
+                                            aria-label={`Split amount ${index + 1}`}
                                         />
-                                    </div>
-                                    <div>
-                                        <label className="sr-only" htmlFor={`split-category-${index}`}>Split category {index + 1}</label>
                                         <select
-                                            id={`split-category-${index}`}
                                             value={row.category}
-                                            onChange={(e) => setSplitRows((prev) => prev.map((item, i) => i === index ? { ...item, category: e.target.value } : item))}
-                                            className="w-full rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm"
+                                            onChange={(e) =>
+                                                setSplitRows((prev) =>
+                                                    prev.map((item, i) => (i === index ? { ...item, category: e.target.value } : item)),
+                                                )
+                                            }
+                                            className={paperField}
+                                            aria-label={`Split category ${index + 1}`}
                                         >
+                                            <option value="">Choose category</option>
                                             {CATEGORIES.map((cat) => (
-                                                <option key={cat} value={cat}>{CATEGORY_LABELS[cat] || cat}</option>
+                                                <option key={cat} value={cat}>
+                                                    {CATEGORY_LABELS[cat] || cat}
+                                                </option>
                                             ))}
                                         </select>
                                     </div>
+                                ))}
+                                {splitError ? <p role="alert" className="text-sm text-[var(--paper-brick)]">{splitError}</p> : null}
+                                <div className="flex flex-wrap gap-2">
+                                    <button type="button" className={paperBtnGhost} onClick={() => setSplitRows((prev) => [...prev, { ...EMPTY_SPLIT }])}>
+                                        Add line
+                                    </button>
+                                    <button type="button" className={paperBtnGhost} onClick={saveSplits}>
+                                        Save split
+                                    </button>
+                                    <button type="button" className={paperBtnGhost} onClick={() => setSplitEditing(false)}>
+                                        Cancel
+                                    </button>
                                 </div>
-                            ))}
-                            <p className="text-xs text-[var(--paper-muted)]">
-                                Remaining{' '}
-                                {formatCurrency(
-                                    Math.abs(Number(transaction.amount) || 0)
-                                    - splitRows.reduce((sum, row) => sum + (Number(row.amount) || 0), 0)
-                                )}
-                            </p>
-                            {splitError && <p className="text-sm text-[var(--paper-brick)]" role="alert">{splitError}</p>}
-                            <div className="flex gap-2">
-                                <button
-                                    type="button"
-                                    className={`${paperBtnGhost} flex-1`}
-                                    onClick={() => setSplitRows((prev) => [...prev, { amount: '', category: 'groceries' }])}
-                                >
-                                    Add split
-                                </button>
-                                <button type="submit" className={`${paperBtnGhost} flex-1`}>
-                                    Save split
-                                </button>
                             </div>
-                        </form>
-                    )}
-
-                    <form
-                        className="space-y-2"
-                        onSubmit={async (event) => {
-                            event.preventDefault()
-                            setPeriodError('')
-                            try {
-                                await axios.patch(`/api/investec/transactions/${transaction.id}`, {
-                                    budget_period_override: periodOverride || null,
-                                    note: note || null,
-                                })
-                                if (createRule) {
-                                    await axios.post(`/api/investec/transactions/${transaction.id}/create-rule`)
-                                }
-                                await onTransactionUpdated?.()
-                            } catch (err) {
-                                setPeriodError(err.response?.data?.detail || 'Failed to save period override')
-                            }
-                        }}
-                    >
-                        <p className={paperEyebrow}>Budget period</p>
-                        <label className="sr-only" htmlFor="txn-period-override">Budget period override</label>
-                        <input
-                            id="txn-period-override"
-                            type="month"
-                            value={periodOverride}
-                            onChange={(e) => setPeriodOverride(e.target.value)}
-                            className="w-full rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm"
-                        />
-                        <label className="block text-xs text-[var(--paper-muted)]" htmlFor="txn-note">Note</label>
-                        <input
-                            id="txn-note"
-                            type="text"
-                            value={note}
-                            onChange={(e) => setNote(e.target.value)}
-                            className="w-full rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm"
-                        />
-                        {transaction.user_corrected && transaction.category ? (
-                            <label className="flex items-center gap-2 text-sm text-[var(--paper-ink)]">
-                                <input
-                                    type="checkbox"
-                                    checked={createRule}
-                                    onChange={(e) => setCreateRule(e.target.checked)}
-                                />
-                                Create rule from this
-                            </label>
-                        ) : null}
-                        {periodError && <p className="text-sm text-[var(--paper-brick)]" role="alert">{periodError}</p>}
-                        <button type="submit" className={`${paperBtnGhost} w-full`}>
-                            Save period override
-                        </button>
-                    </form>
-
-                    <div className={paperDivider}>
-                        <DetailRow label="Category">{categoryLabel}</DetailRow>
-                        <DetailRow label="Category source">
-                            {{
-                                rule: 'Rule',
-                                ai: 'AI',
-                                user: 'Manual',
-                                pending: 'Pending',
-                                account: 'Own account',
-                            }[transaction.category_source] || '—'}
-                        </DetailRow>
-                        <DetailRow label="Date">
-                            {formatDateSafe(transaction.transaction_date, {
-                                day: 'numeric',
-                                month: 'long',
-                                year: 'numeric',
-                            })}
-                        </DetailRow>
-                        <DetailRow label="Type">{isCredit ? 'Credit' : 'Debit'}</DetailRow>
-                        <DetailRow label="Status">
-                            <span
-                                className={
-                                    transaction.status === 'PENDING'
-                                        ? 'text-[var(--paper-accent)]'
-                                        : 'text-[var(--paper-ink)]'
-                                }
-                            >
-                                {transaction.status === 'PENDING' ? 'Pending' : 'Posted'}
-                            </span>
-                        </DetailRow>
-                        <DetailRow label="AI confidence">
-                            <span className={confidenceTone}>
-                                {confidence != null ? `${Math.round(confidence * 100)}%` : '—'}
-                            </span>
-                        </DetailRow>
-                        <DetailRow label="Manually set">{transaction.user_corrected ? 'Yes' : 'No'}</DetailRow>
+                        ) : (
+                            <button type="button" className={paperBtnGhost} onClick={() => setSplitEditing(true)}>
+                                Split
+                            </button>
+                        )}
                     </div>
-                </div>
-            </PaperDialog>
+                ) : null}
 
-        </>
+                <Disclosure title="More options" open={moreOpen} onToggle={() => setMoreOpen((v) => !v)}>
+                    {isDebit && transaction.status !== 'PENDING' ? (
+                        <ReceivingAccount transaction={transaction} onChanged={onTransactionUpdated} />
+                    ) : (
+                        <p className="text-sm text-[var(--paper-muted)]">Receiving account applies to posted debits.</p>
+                    )}
+                </Disclosure>
+
+                {hideError ? <p role="alert" className="text-sm text-[var(--paper-brick)]">{hideError}</p> : null}
+                {transaction.hidden ? (
+                    <p className="text-sm text-[var(--paper-muted)]">
+                        This transaction is hidden from listings and budget totals.
+                    </p>
+                ) : null}
+            </div>
+        </PaperDialog>
     )
 }

@@ -84,11 +84,12 @@ test('salary offers no cover', () => {
 test('sets and clears the waiting marker with a note', async () => {
     const patch = vi.spyOn(axios, 'patch').mockResolvedValue({ data: {} })
     show(debit)
+    await userEvent.click(screen.getByRole('button', { name: 'Waiting to be covered' }))
     await userEvent.click(screen.getByLabelText('Waiting to be covered'))
     expect(patch).toHaveBeenLastCalledWith('/api/investec/transactions/1', { waiting_for_cover: true, waiting_for_cover_note: null })
     cleanup()
     show({ ...debit, waiting_for_cover: true })
-    await userEvent.type(screen.getByLabelText('Who or what will pay'), 'Keean')
+    await userEvent.type(await screen.findByLabelText('Who or what will pay'), 'Keean')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(patch).toHaveBeenLastCalledWith('/api/investec/transactions/1', { waiting_for_cover: true, waiting_for_cover_note: 'Keean' })
     await userEvent.click(screen.getByLabelText('Waiting to be covered'))

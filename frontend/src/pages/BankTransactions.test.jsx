@@ -16,7 +16,7 @@ const pending = { pending_key: 'k', status: 'pending', amount: 60, description: 
 const respond = (url) => {
     if (url.startsWith('/api/investec/transactions')) return { data: { transactions: [posted], hidden_count: 0 } }
     if (url === '/api/investec/accounts') return { data: [{ id: 1, account_name: 'Daily', is_primary: true, is_active: true }] }
-    return { data: { pending: [pending] } }
+    return { data: { pending: [pending], dismissed_restore_count: 0 } }
 }
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
@@ -26,9 +26,9 @@ test('shows, filters and marks waiting transactions, including pending ones', as
     const patch = vi.spyOn(axios, 'patch').mockResolvedValue({ data: {} })
     render(<MemoryRouter><BankTransactions /></MemoryRouter>)
     await screen.findByText('ZIPPED')
-    expect(screen.getByText('Waiting to be covered', { selector: 'span' })).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'Wait for cover' })).toBeTruthy()
 
-    await userEvent.click(screen.getByLabelText('Waiting to be covered'))
+    await userEvent.click(screen.getByRole('switch', { name: 'Wait for cover' }))
     expect(patch).toHaveBeenCalledWith('/api/investec/pending-transactions/k', { waiting_for_cover: true, waiting_for_cover_note: null })
 
     await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
