@@ -1,21 +1,41 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import axios from 'axios'
-import { RefreshCw, Star, Shield, AlertTriangle, Plus, Trash2 } from 'lucide-react'
+import { RefreshCw, AlertTriangle, Plus, Trash2 } from 'lucide-react'
 import { formatCurrency, formatDateSafe, formatDateTimeSafe } from '../utils/numberFormatting'
 import {
-    setInvestecEmergencyCleared,
     clearInvestecEmergencyCleared,
     withInvestecEmergencyOverlay,
 } from '../utils/accountLocalMeta'
 import { summarizeAccountBalances } from '../utils/accountBalances'
-import { ACCOUNT_TYPES, accountTypeLabel } from '../utils/accountTypes'
+import {
+    accountKindLabel,
+    investecAccountKind,
+    kindSetsUnderlyingType,
+    manualAccountKind,
+    patchFromInvestecKind,
+    patchFromManualKind,
+    statusMarksForInvestec,
+    statusMarksForManual,
+} from '../utils/accountTypes'
 import AccountTypePrompt from '../components/AccountTypePrompt'
 import BlurredValue from '../components/BlurredValue'
 import AddManualAccountModal from '../components/AddManualAccountModal'
+import AccountActionsMenu from '../components/AccountActionsMenu'
+import AccountKindPickerModal from '../components/AccountKindPickerModal'
+import SyncCheckWarning from '../components/SyncCheckWarning'
 import { BankingLoading, BankingPageHeader } from '../components/BankingNav'
 import ConfirmModal from '../components/ConfirmModal'
-import SyncIntegrityPanel from '../components/SyncIntegrityPanel'
+import SyncIntegrityPanel, { accountName } from '../components/SyncIntegrityPanel'
 import { useAutoClearingMessage } from '../hooks/useAutoClearingMessage'
+import {
+    readDailySyncSummary,
+    readDismissedSyncFingerprint,
+    reconcileHasProblem,
+    sastCalendarDay,
+    syncProblemFingerprint,
+    writeDailySyncSummary,
+    writeDismissedSyncFingerprint,
+} from '../utils/syncCheck'
 import {
     PaperCard,
     paperDivider,
@@ -30,11 +50,8 @@ const btnPrimary = `${btnBase} bg-[var(--paper-ink)] text-[var(--paper-card)] ho
 const btnGhost = `${btnBase} border border-[var(--paper-line)] bg-[var(--paper-card)] text-[var(--paper-ink)] hover:bg-[var(--paper-canvas)]`
 const fieldInput =
     'w-full rounded-md border border-[var(--paper-line)] bg-[var(--paper-card)] px-3 py-2 text-sm text-[var(--paper-ink)] outline-none transition-colors focus:ring-2 focus:ring-[var(--paper-accent)]/20'
-
-const compactToggle =
-    'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50'
-const compactIdle = `${compactToggle} border border-[var(--paper-line)] bg-transparent text-[var(--paper-muted)] hover:border-[var(--paper-ink)] hover:text-[var(--paper-ink)]`
-const compactOn = `${compactToggle} border border-[var(--paper-ink)]/25 bg-[var(--paper-canvas)] text-[var(--paper-ink)]`
+const setTypeBtn =
+    'mt-2 inline-flex min-h-[36px] cursor-pointer items-center rounded-md border border-[var(--paper-brick)] px-3 text-xs font-medium text-[var(--paper-brick)] transition-colors hover:bg-[var(--paper-canvas)]'
 
 function StatusMarks({ marks }) {
     const visible = marks.filter(Boolean)
@@ -64,25 +81,6 @@ function MetaFacts({ items }) {
     )
 }
 
-function AccountTypeSelect({ name, value, onChange }) {
-    return (
-        <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--paper-muted)]">
-            Type
-            <select
-                value={value || ''}
-                onChange={(event) => onChange(event.target.value)}
-                aria-label={`Account type for ${name}`}
-                className={`h-7 cursor-pointer rounded-full border ${value ? 'border-[var(--paper-line)]' : 'border-[var(--paper-brick)]'} bg-[var(--paper-card)] px-2 text-[11px] font-medium text-[var(--paper-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40`}
-            >
-                {value ? null : <option value="" disabled>Not set</option>}
-                {ACCOUNT_TYPES.map((type) => (
-                    <option key={type.value} value={type.value}>{type.label}</option>
-                ))}
-            </select>
-        </label>
-    )
-}
-
 function shortDateTime(value) {
     if (!value) return '—'
     return formatDateTimeSafe(value, {
@@ -104,15 +102,21 @@ export default function AccountsDashboard() {
     const [success, setSuccess] = useAutoClearingMessage(8000)
     const [confirmDeactivateOpen, setConfirmDeactivateOpen] = useState(false)
     const [confirmDeleteManualOpen, setConfirmDeleteManualOpen] = useState(false)
+    const [confirmPrimaryOpen, setConfirmPrimaryOpen] = useState(false)
     const [pendingInvestecAccountId, setPendingInvestecAccountId] = useState(null)
     const [pendingManualAccountId, setPendingManualAccountId] = useState(null)
+    const [pendingPrimaryAccount, setPendingPrimaryAccount] = useState(null)
     const [addModalOpen, setAddModalOpen] = useState(false)
     const [editingBalanceId, setEditingBalanceId] = useState(null)
     const [editingBalanceValue, setEditingBalanceValue] = useState('')
     const [typeChange, setTypeChange] = useState(null)
-    const [metaVersion, setMetaVersion] = useState(0)
-
-    const bumpMeta = () => setMetaVersion((n) => n + 1)
+    const [kindPicker, setKindPicker] = useState(null)
+    const [syncSummary, setSyncSummary] = useState(() => readDailySyncSummary())
+    const [dismissedSyncFingerprint, setDismissedSyncFingerprint] = useState(() => readDismissedSyncFingerprint())
+    const [syncPanelExpanded, setSyncPanelExpanded] = useState(false)
+    const [syncPresetAccountId, setSyncPresetAccountId] = useState('')
+    const [syncPresetFromDate, setSyncPresetFromDate] = useState('')
+    const [syncPresetToDate, setSyncPresetToDate] = useState('')
 
     useEffect(() => {
         fetchAllAccounts()
@@ -134,6 +138,80 @@ export default function AccountsDashboard() {
         }
     }
 
+    const runDailyBackgroundSyncCheck = useCallback(async (activeAccounts) => {
+        const day = sastCalendarDay()
+        const stored = readDailySyncSummary()
+        if (stored?.day === day) {
+            setSyncSummary(stored)
+            if (!stored.problems?.length) {
+                writeDismissedSyncFingerprint(null)
+                setDismissedSyncFingerprint(null)
+            }
+            return
+        }
+        let fromDate = ''
+        let toDate = ''
+        try {
+            const { data } = await axios.get('/api/budget/period/current')
+            fromDate = data.from_date
+            toDate = data.to_date
+        } catch {
+            const end = new Date()
+            const start = new Date()
+            start.setDate(start.getDate() - 30)
+            const iso = (d) => d.toISOString().slice(0, 10)
+            fromDate = iso(start)
+            toDate = iso(end)
+        }
+        const problems = []
+        for (const account of activeAccounts) {
+            try {
+                const { data } = await axios.get('/api/investec/reconcile', {
+                    params: { account_id: account.id, from_date: fromDate, to_date: toDate },
+                })
+                if (reconcileHasProblem(data)) {
+                    problems.push({ id: account.id, name: accountName(account) })
+                }
+            } catch {
+                /* failed request is not an out-of-sync result */
+            }
+        }
+        const summary = { day, fromDate, toDate, problems }
+        writeDailySyncSummary(summary)
+        setSyncSummary(summary)
+        if (!problems.length) {
+            writeDismissedSyncFingerprint(null)
+            setDismissedSyncFingerprint(null)
+        }
+    }, [])
+
+    useEffect(() => {
+        if (loading) return
+        const active = accounts.filter((account) => account.is_active)
+        if (active.length === 0) return
+        runDailyBackgroundSyncCheck(active)
+    }, [loading, accounts, runDailyBackgroundSyncCheck])
+
+    const handleSyncCheckComplete = (summary) => {
+        setSyncSummary(summary)
+        writeDailySyncSummary(summary)
+        const fp = syncProblemFingerprint(summary)
+        if (!summary.problems?.length) {
+            writeDismissedSyncFingerprint(null)
+            setDismissedSyncFingerprint(null)
+        } else if (dismissedSyncFingerprint && dismissedSyncFingerprint !== fp) {
+            writeDismissedSyncFingerprint(null)
+            setDismissedSyncFingerprint(null)
+        }
+    }
+
+    const openSyncCheckForAccount = (accountId) => {
+        setSyncPresetAccountId(String(accountId))
+        setSyncPresetFromDate(syncSummary?.fromDate || '')
+        setSyncPresetToDate(syncSummary?.toDate || '')
+        setSyncPanelExpanded(true)
+    }
+
     const handleSyncAll = async () => {
         setError('')
         setSuccess('')
@@ -150,43 +228,61 @@ export default function AccountsDashboard() {
         }
     }
 
-    const handleTogglePrimary = async (account) => {
-        try {
-            await axios.patch(`/api/investec/accounts/${account.id}`, { is_primary: !account.is_primary })
-            setSuccess(account.is_primary ? 'Primary flag removed' : 'Primary account updated')
-            await fetchAllAccounts()
-        } catch (err) {
-            setError(err.response?.data?.detail || 'Failed to update account')
+    const requestKindChange = (target, nextKind) => {
+        const change = {
+            url: target.url,
+            name: target.name,
+            kind: nextKind,
+            payload: target.payloadFromKind(nextKind),
+            label: accountKindLabel(nextKind).toLowerCase(),
         }
+        setTypeChange(
+            kindSetsUnderlyingType(target.currentType, nextKind) ? change : { ...change, skipConfirm: true },
+        )
     }
 
-    const handleToggleEmergencyFund = async (account) => {
-        try {
-            if (account.is_emergency_fund_account) {
-                setInvestecEmergencyCleared(account.id)
-                bumpMeta()
-                setSuccess('Emergency fund flag removed')
-                return
+    useEffect(() => {
+        if (!typeChange?.skipConfirm) return
+        const run = async () => {
+            setError('')
+            try {
+                if (typeChange.url.includes('/investec/')) clearInvestecEmergencyCleared()
+                await axios.patch(typeChange.url, typeChange.payload)
+                setSuccess(`${typeChange.name} is now ${typeChange.label}`)
+                await fetchAllAccounts()
+            } catch (err) {
+                setError(err.response?.data?.detail || 'Failed to change the account type')
+            } finally {
+                setTypeChange(null)
             }
-            clearInvestecEmergencyCleared()
-            bumpMeta()
-            await axios.post(`/api/investec/accounts/${account.id}/set-emergency-fund`)
-            setSuccess('Emergency fund account updated')
-            await fetchAllAccounts()
-        } catch (err) {
-            setError(err.response?.data?.detail || 'Failed to update account')
         }
-    }
+        run()
+    }, [typeChange])
 
     const handleTypeConfirm = async () => {
-        const { url, name, type } = typeChange
+        if (!typeChange || typeChange.skipConfirm) return
         setError('')
         try {
-            await axios.patch(url, { account_type: type })
-            setSuccess(`${name} is now ${accountTypeLabel(type).toLowerCase()}`)
+            if (typeChange.url.includes('/investec/')) clearInvestecEmergencyCleared()
+            await axios.patch(typeChange.url, typeChange.payload)
+            setSuccess(`${typeChange.name} is now ${typeChange.label}`)
             await fetchAllAccounts()
         } catch (err) {
             setError(err.response?.data?.detail || 'Failed to change the account type')
+        }
+    }
+
+    const handleSetPrimaryConfirm = async () => {
+        if (!pendingPrimaryAccount) return
+        try {
+            await axios.patch(`/api/investec/accounts/${pendingPrimaryAccount.id}`, { is_primary: true })
+            setSuccess('Primary account updated')
+            await fetchAllAccounts()
+        } catch (err) {
+            setError(err.response?.data?.detail || 'Failed to update account')
+        } finally {
+            setPendingPrimaryAccount(null)
+            setConfirmPrimaryOpen(false)
         }
     }
 
@@ -269,8 +365,6 @@ export default function AccountsDashboard() {
         return a.id - b.id
     })
 
-    void metaVersion
-
     if (loading) {
         return <BankingLoading title="Accounts" message="Loading accounts…" />
     }
@@ -308,6 +402,16 @@ export default function AccountsDashboard() {
             {success && (
                 <PaperCard role="status" className="p-4 text-[var(--paper-olive)]">{success}</PaperCard>
             )}
+
+            <SyncCheckWarning
+                summary={syncSummary}
+                dismissedFingerprint={dismissedSyncFingerprint}
+                onDismiss={(fp) => {
+                    writeDismissedSyncFingerprint(fp)
+                    setDismissedSyncFingerprint(fp)
+                }}
+                onViewCheck={openSyncCheckForAccount}
+            />
 
             <AccountTypePrompt names={balances.withoutType} showLink={false} />
 
@@ -374,100 +478,99 @@ export default function AccountsDashboard() {
                                 account.product_name && account.product_name !== headline
                                     ? account.product_name
                                     : null
+                            const canSetPrimary =
+                                investecAccountKind(account) === 'everyday' && !account.is_primary
+                            const menuItems = [
+                                {
+                                    key: 'type',
+                                    label: 'Change type…',
+                                    onClick: () =>
+                                        setKindPicker({
+                                            url: `/api/investec/accounts/${account.id}`,
+                                            name: account.account_name,
+                                            value: investecAccountKind(account),
+                                            currentType: account.account_type,
+                                            payloadFromKind: patchFromInvestecKind,
+                                        }),
+                                },
+                                canSetPrimary
+                                    ? {
+                                        key: 'primary',
+                                        label: 'Set as primary',
+                                        onClick: () => {
+                                            setPendingPrimaryAccount(account)
+                                            setConfirmPrimaryOpen(true)
+                                        },
+                                    }
+                                    : null,
+                                {
+                                    key: 'sync',
+                                    label: 'Sync check',
+                                    onClick: () => openSyncCheckForAccount(account.id),
+                                },
+                                { separator: true },
+                                {
+                                    key: 'deactivate',
+                                    label: 'Deactivate',
+                                    danger: true,
+                                    onClick: () => handleDeactivateRequest(account.id),
+                                },
+                            ].filter(Boolean)
 
                             return (
                                 <article key={account.id} className="py-5">
-                                    <div className="flex items-start justify-between gap-6">
-                                        <div className="min-w-0">
+                                    <div className="flex items-start justify-between gap-4">
+                                        <div className="min-w-0 flex-1">
                                             <h3 className="text-sm font-medium text-[var(--paper-ink)]">
                                                 {account.account_name}
                                             </h3>
-                                            <StatusMarks
-                                                marks={[
-                                                    account.is_primary
-                                                        ? { label: 'Primary', className: 'text-[var(--paper-ink)]' }
-                                                        : null,
-                                                    account.is_emergency_fund_account
-                                                        ? { label: 'Emergency', className: 'text-[var(--paper-olive)]' }
-                                                        : null,
-                                                    isLoan
-                                                        ? { label: 'Loan', className: 'text-[var(--paper-brick)]' }
-                                                        : null,
-                                                ]}
-                                            />
+                                            <StatusMarks marks={statusMarksForInvestec(account)} />
+                                            {!account.account_type ? (
+                                                <button
+                                                    type="button"
+                                                    className={setTypeBtn}
+                                                    onClick={() =>
+                                                        setKindPicker({
+                                                            url: `/api/investec/accounts/${account.id}`,
+                                                            name: account.account_name,
+                                                            value: '',
+                                                            currentType: account.account_type,
+                                                            payloadFromKind: patchFromInvestecKind,
+                                                        })
+                                                    }
+                                                >
+                                                    Set type
+                                                </button>
+                                            ) : null}
                                             <p className="mt-2 text-sm text-[var(--paper-ink)]">{headline}</p>
                                             {subline ? (
                                                 <p className="mt-0.5 text-xs text-[var(--paper-muted)]">{subline}</p>
                                             ) : null}
                                         </div>
-                                        <div className="shrink-0 text-right">
+                                        <div className="flex shrink-0 items-start gap-2">
                                             <BlurredValue>
-                                                {isLoan ? (
-                                                    <p className={`text-xl ${paperMoney} text-[var(--paper-brick)]`}>
-                                                        {formatCurrency(Math.abs(balance))}
-                                                    </p>
-                                                ) : (
-                                                    <p className={`text-xl ${paperMoney} ${paperMoneyTone(balance)}`}>
-                                                        {formatCurrency(balance)}
-                                                    </p>
-                                                )}
+                                                <div className="text-right">
+                                                    {isLoan ? (
+                                                        <p className={`text-xl ${paperMoney} text-[var(--paper-brick)]`}>
+                                                            {formatCurrency(Math.abs(balance))}
+                                                        </p>
+                                                    ) : (
+                                                        <p className={`text-xl ${paperMoney} ${paperMoneyTone(balance)}`}>
+                                                            {formatCurrency(balance)}
+                                                        </p>
+                                                    )}
+                                                </div>
                                             </BlurredValue>
+                                            <AccountActionsMenu label={`Actions for ${account.account_name}`} items={menuItems} />
                                         </div>
                                     </div>
                                     <MetaFacts
                                         items={[
-                                            {
-                                                label: 'Available',
-                                                value: formatCurrency(account.available_balance || 0),
-                                            },
-                                            {
-                                                label: 'Updated',
-                                                value: shortDateTime(account.balance_updated_at),
-                                            },
-                                            {
-                                                label: 'Synced',
-                                                value: shortDateTime(account.last_synced),
-                                            },
+                                            { label: 'Available', value: formatCurrency(account.available_balance || 0) },
+                                            { label: 'Updated', value: shortDateTime(account.balance_updated_at) },
+                                            { label: 'Synced', value: shortDateTime(account.last_synced) },
                                         ]}
                                     />
-                                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                                        <button
-                                            type="button"
-                                            aria-pressed={account.is_primary}
-                                            onClick={() => handleTogglePrimary(account)}
-                                            className={account.is_primary ? compactOn : compactIdle}
-                                            title={account.is_primary ? 'Remove primary flag' : 'Set as primary account'}
-                                        >
-                                            <Star className="h-3 w-3" fill={account.is_primary ? 'currentColor' : 'none'} />
-                                            Primary
-                                        </button>
-                                        <button
-                                            type="button"
-                                            aria-pressed={account.is_emergency_fund_account}
-                                            onClick={() => handleToggleEmergencyFund(account)}
-                                            className={account.is_emergency_fund_account ? compactOn : compactIdle}
-                                            title={
-                                                account.is_emergency_fund_account
-                                                    ? 'Remove emergency fund flag'
-                                                    : 'Set as emergency fund'
-                                            }
-                                        >
-                                            <Shield className="h-3 w-3" />
-                                            Emergency
-                                        </button>
-                                        <AccountTypeSelect
-                                            name={account.account_name}
-                                            value={account.account_type}
-                                            onChange={(type) => setTypeChange({ url: `/api/investec/accounts/${account.id}`, name: account.account_name, type })}
-                                        />
-                                        <button
-                                            type="button"
-                                            onClick={() => handleDeactivateRequest(account.id)}
-                                            className="cursor-pointer px-2 py-1 text-[11px] text-[var(--paper-muted)] transition-colors hover:text-[var(--paper-brick)]"
-                                        >
-                                            Deactivate
-                                        </button>
-                                    </div>
                                 </article>
                             )
                         })}
@@ -478,11 +581,7 @@ export default function AccountsDashboard() {
             <PaperCard className="p-5 sm:p-6">
                 <div className="flex items-center justify-between gap-3">
                     <p className={paperEyebrow}>Manual accounts</p>
-                    <button
-                        type="button"
-                        onClick={() => setShowArchived((open) => !open)}
-                        className={btnGhost}
-                    >
+                    <button type="button" onClick={() => setShowArchived((open) => !open)} className={btnGhost}>
                         {showArchived ? 'Hide archived' : 'Show archived'}
                     </button>
                 </div>
@@ -501,6 +600,36 @@ export default function AccountsDashboard() {
                         {manualAccounts.filter((account) => showArchived || !account.is_archived).map((account) => {
                             const isLoan = account.account_type === 'loan'
                             const balance = account.balance || 0
+                            const menuItems = [
+                                {
+                                    key: 'type',
+                                    label: 'Change type…',
+                                    onClick: () =>
+                                        setKindPicker({
+                                            url: `/api/manual-accounts/${account.id}`,
+                                            name: account.name,
+                                            value: manualAccountKind(account),
+                                            currentType: account.account_type,
+                                            payloadFromKind: patchFromManualKind,
+                                        }),
+                                },
+                                {
+                                    key: 'archive',
+                                    label: account.is_archived ? 'Unarchive' : 'Archive',
+                                    onClick: async () => {
+                                        const path = account.is_archived ? 'unarchive' : 'archive'
+                                        await axios.post(`/api/manual-accounts/${account.id}/${path}`)
+                                        fetchAllAccounts()
+                                    },
+                                },
+                                { separator: true },
+                                {
+                                    key: 'delete',
+                                    label: 'Delete',
+                                    danger: true,
+                                    onClick: () => handleDeleteManualRequest(account.id),
+                                },
+                            ]
 
                             return (
                                 <article key={account.id} className="py-5">
@@ -526,77 +655,49 @@ export default function AccountsDashboard() {
                                         </div>
                                     ) : (
                                         <div>
-                                            <div className="flex items-start justify-between gap-6">
-                                                <div className="min-w-0">
+                                            <div className="flex items-start justify-between gap-4">
+                                                <div className="min-w-0 flex-1">
                                                     <h3 className="text-sm font-medium text-[var(--paper-ink)]">{account.name}</h3>
-                                                    <StatusMarks
-                                                        marks={[
-                                                            account.is_emergency_savings
-                                                                ? { label: 'Emergency', className: 'text-[var(--paper-olive)]' }
-                                                                : null,
-                                                            isLoan
-                                                                ? { label: 'Loan', className: 'text-[var(--paper-brick)]' }
-                                                                : null,
-                                                        ]}
-                                                    />
+                                                    <StatusMarks marks={statusMarksForManual(account)} />
+                                                    {!account.account_type ? (
+                                                        <button
+                                                            type="button"
+                                                            className={setTypeBtn}
+                                                            onClick={() =>
+                                                                setKindPicker({
+                                                                    url: `/api/manual-accounts/${account.id}`,
+                                                                    name: account.name,
+                                                                    value: '',
+                                                                    currentType: account.account_type,
+                                                                    payloadFromKind: patchFromManualKind,
+                                                                })
+                                                            }
+                                                        >
+                                                            Set type
+                                                        </button>
+                                                    ) : null}
                                                     <p className="mt-2 text-sm text-[var(--paper-muted)]">Manual</p>
                                                 </div>
-                                                <span
-                                                    className="cursor-pointer rounded-md px-1 text-right transition-colors hover:bg-[var(--paper-canvas)]"
-                                                    onClick={() => {
-                                                        setEditingBalanceId(account.id)
-                                                        setEditingBalanceValue(String(account.balance ?? 0))
-                                                    }}
-                                                >
-                                                    <BlurredValue>
-                                                        <p
-                                                            className={`min-w-[6rem] text-xl ${paperMoney} ${
-                                                                isLoan ? 'text-[var(--paper-brick)]' : paperMoneyTone(balance)
-                                                            }`}
-                                                        >
-                                                            {formatCurrency(isLoan ? Math.abs(balance) : balance)}
-                                                        </p>
-                                                    </BlurredValue>
-                                                </span>
-                                            </div>
-                                            <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                                                <button
-                                                    type="button"
-                                                    aria-pressed={account.is_emergency_savings}
-                                                    onClick={() =>
-                                                        handleUpdateManualAccount(account.id, {
-                                                            is_emergency_savings: !account.is_emergency_savings,
-                                                        })
-                                                    }
-                                                    className={account.is_emergency_savings ? compactOn : compactIdle}
-                                                >
-                                                    <Shield className="h-3 w-3" />
-                                                    Emergency
-                                                </button>
-                                                <AccountTypeSelect
-                                                    name={account.name}
-                                                    value={account.account_type}
-                                                    onChange={(type) => setTypeChange({ url: `/api/manual-accounts/${account.id}`, name: account.name, type })}
-                                                />
-                                                <button
-                                                    type="button"
-                                                    onClick={async () => {
-                                                        const path = account.is_archived ? 'unarchive' : 'archive'
-                                                        await axios.post(`/api/manual-accounts/${account.id}/${path}`)
-                                                        fetchAllAccounts()
-                                                    }}
-                                                    className="cursor-pointer rounded-md px-2 py-1 text-xs text-[var(--paper-muted)] hover:text-[var(--paper-ink)]"
-                                                >
-                                                    {account.is_archived ? 'Unarchive' : 'Archive'}
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleDeleteManualRequest(account.id)}
-                                                    className="cursor-pointer rounded-md p-1.5 text-[var(--paper-muted)] transition-colors hover:text-[var(--paper-brick)]"
-                                                    title="Delete account"
-                                                >
-                                                    <Trash2 className="h-4 w-4" />
-                                                </button>
+                                                <div className="flex shrink-0 items-start gap-2">
+                                                    <span
+                                                        className="cursor-pointer rounded-md px-1 text-right transition-colors hover:bg-[var(--paper-canvas)]"
+                                                        onClick={() => {
+                                                            setEditingBalanceId(account.id)
+                                                            setEditingBalanceValue(String(account.balance ?? 0))
+                                                        }}
+                                                    >
+                                                        <BlurredValue>
+                                                            <p
+                                                                className={`min-w-[6rem] text-xl ${paperMoney} ${
+                                                                    isLoan ? 'text-[var(--paper-brick)]' : paperMoneyTone(balance)
+                                                                }`}
+                                                            >
+                                                                {formatCurrency(isLoan ? Math.abs(balance) : balance)}
+                                                            </p>
+                                                        </BlurredValue>
+                                                    </span>
+                                                    <AccountActionsMenu label={`Actions for ${account.name}`} items={menuItems} />
+                                                </div>
                                             </div>
                                         </div>
                                     )}
@@ -607,7 +708,15 @@ export default function AccountsDashboard() {
                 )}
             </PaperCard>
 
-            <SyncIntegrityPanel accounts={accounts} />
+            <SyncIntegrityPanel
+                accounts={accounts}
+                expanded={syncPanelExpanded}
+                onExpandedChange={setSyncPanelExpanded}
+                presetAccountId={syncPresetAccountId}
+                presetFromDate={syncPresetFromDate}
+                presetToDate={syncPresetToDate}
+                onCheckComplete={handleSyncCheckComplete}
+            />
 
             <AddManualAccountModal
                 isOpen={addModalOpen}
@@ -618,13 +727,47 @@ export default function AccountsDashboard() {
                 }}
             />
 
+            <AccountKindPickerModal
+                open={kindPicker != null}
+                title={kindPicker ? `Type for ${kindPicker.name}` : 'Account type'}
+                value={kindPicker?.value || ''}
+                onClose={() => setKindPicker(null)}
+                onChoose={(kind) => {
+                    const target = kindPicker
+                    setKindPicker(null)
+                    if (!target) return
+                    requestKindChange(
+                        {
+                            url: target.url,
+                            name: target.name,
+                            currentType: target.currentType,
+                            payloadFromKind: target.payloadFromKind,
+                        },
+                        kind,
+                    )
+                }}
+            />
+
             <ConfirmModal
-                isOpen={typeChange != null}
+                isOpen={typeChange != null && !typeChange.skipConfirm}
                 onClose={() => setTypeChange(null)}
                 onConfirm={handleTypeConfirm}
-                title={`Set type to ${accountTypeLabel(typeChange?.type)}?`}
+                title={`Set type to ${accountKindLabel(typeChange?.kind)}?`}
                 message={`The type of ${typeChange?.name} affects current and future budget figures. Money paid into a loan account counts as spending. Saved periods don't change.`}
                 confirmText="Set type"
+                variant="warning"
+            />
+
+            <ConfirmModal
+                isOpen={confirmPrimaryOpen}
+                onClose={() => {
+                    setConfirmPrimaryOpen(false)
+                    setPendingPrimaryAccount(null)
+                }}
+                onConfirm={handleSetPrimaryConfirm}
+                title="Set as primary account?"
+                message="This changes which Investec account's spending counts toward your budget."
+                confirmText="Set as primary"
                 variant="warning"
             />
 

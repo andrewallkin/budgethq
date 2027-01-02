@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Link } from 'react-router-dom'
 import axios from 'axios'
-import { AlertTriangle, CheckCircle2, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronDown, ShieldCheck, X } from 'lucide-react'
 import BlurredValue from './BlurredValue'
 import { formatCurrency, formatDateSafe } from '../utils/numberFormatting'
+import { reconcileHasProblem, summaryFromManualResults } from '../utils/syncCheck'
 import { PaperCard, paperBtnPrimary, paperDivider, paperEyebrow, paperField, paperMoney } from './appUi'
 
 const isoDay = (date) => {
@@ -17,7 +18,7 @@ const daysAgo = (days) => {
     return isoDay(date)
 }
 
-const accountName = (account) => account.reference_name || account.account_name || `Account ${account.id}`
+export const accountName = (account) => account.reference_name || account.account_name || `Account ${account.id}`
 
 const linkClass =
     'inline-flex min-h-[40px] items-center rounded-md px-2 text-sm font-medium text-[var(--paper-ink)] underline underline-offset-4 hover:bg-[var(--paper-canvas)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--paper-accent)]/40'
@@ -193,17 +194,77 @@ function AccountResult({ name, result, error }) {
     )
 }
 
+async function loadCurrentPeriodRange() {
+    try {
+        const { data } = await axios.get('/api/budget/period/current')
+        if (data?.from_date && data?.to_date) {
+            return { from: data.from_date, to: data.to_date, label: 'Current period' }
+        }
+    } catch {
+        /* use fallback */
+    }
+    return { from: daysAgo(30), to: daysAgo(0), label: 'Last 30 days' }
+}
+
 /** Compares stored transactions with Investec. Checking never changes or syncs anything. */
-export default function SyncIntegrityPanel({ accounts }) {
+export default function SyncIntegrityPanel({
+    accounts,
+    expanded: expandedProp,
+    onExpandedChange,
+    presetAccountId = '',
+    presetFromDate = '',
+    presetToDate = '',
+    onCheckComplete,
+    collapsible = true,
+}) {
+    const panelId = useId()
+    const [expandedInternal, setExpandedInternal] = useState(false)
+    const expanded = expandedProp ?? expandedInternal
+    const setExpanded = onExpandedChange ?? setExpandedInternal
+
     const [accountId, setAccountId] = useState('')
     const [fromDate, setFromDate] = useState(() => daysAgo(30))
     const [toDate, setToDate] = useState(() => daysAgo(0))
+    const [rangeLabel, setRangeLabel] = useState('Last 30 days')
     const [checking, setChecking] = useState(false)
     const [results, setResults] = useState([])
     const [error, setError] = useState('')
 
     const active = accounts.filter((account) => account.is_active)
     if (active.length === 0) return null
+
+    useEffect(() => {
+        let cancelled = false
+        ;(async () => {
+            const current = await loadCurrentPeriodRange()
+            if (cancelled) return
+            setFromDate(current.from)
+            setToDate(current.to)
+            setRangeLabel(current.label)
+        })()
+        return () => {
+            cancelled = true
+        }
+    }, [])
+
+    useEffect(() => {
+        if (presetAccountId) setAccountId(String(presetAccountId))
+        if (presetFromDate) setFromDate(presetFromDate)
+        if (presetToDate) setToDate(presetToDate)
+    }, [presetAccountId, presetFromDate, presetToDate])
+
+    const applyLast30 = () => {
+        setFromDate(daysAgo(30))
+        setToDate(daysAgo(0))
+        setRangeLabel('Last 30 days')
+    }
+
+    const applyCurrentPeriod = async () => {
+        const current = await loadCurrentPeriodRange()
+        setFromDate(current.from)
+        setToDate(current.to)
+        setRangeLabel(current.label)
+    }
 
     const handleCheck = async (event) => {
         event.preventDefault()
@@ -216,7 +277,6 @@ export default function SyncIntegrityPanel({ accounts }) {
         setResults([])
         const chosen = accountId ? active.filter((account) => String(account.id) === accountId) : active
         const checked = []
-        // One at a time: Investec rate-limits parallel requests.
         for (const account of chosen) {
             try {
                 const response = await axios.get('/api/investec/reconcile', {
@@ -234,18 +294,31 @@ export default function SyncIntegrityPanel({ accounts }) {
             setResults([...checked])
         }
         setChecking(false)
+        onCheckComplete?.(summaryFromManualResults(fromDate, toDate, checked))
     }
 
-    const problems = results.filter((item) => item.error || !item.result.in_sync).length
-    // Every answer lists all accounts without a type, so show the latest list once.
+    const problems = results.filter((item) => !item.error && reconcileHasProblem(item.result)).length
     const withoutType = results.findLast((item) => item.result)?.result.accounts_without_type || []
 
-    return (
-        <PaperCard className="p-5 sm:p-6">
-            <h2 className={paperEyebrow}>Sync integrity</h2>
+    const body = (
+        <>
             <p className="mt-1 max-w-2xl text-sm text-[var(--paper-muted)]">
                 Compare BudgetHQ with Investec to find missing or duplicate transactions. Checking doesn&apos;t change anything.
             </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+                <span className="text-xs text-[var(--paper-muted)]">
+                    Range: {formatDateSafe(fromDate, { day: 'numeric', month: 'short' })} –{' '}
+                    {formatDateSafe(toDate, { day: 'numeric', month: 'short', year: 'numeric' })}
+                    {' · '}
+                    {rangeLabel}
+                </span>
+                <button type="button" className="cursor-pointer text-xs font-medium text-[var(--paper-ink)] underline underline-offset-4" onClick={applyCurrentPeriod}>
+                    Current period
+                </button>
+                <button type="button" className="cursor-pointer text-xs font-medium text-[var(--paper-ink)] underline underline-offset-4" onClick={applyLast30}>
+                    Last 30 days
+                </button>
+            </div>
             <form onSubmit={handleCheck} className="mt-4 grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_10rem_10rem_auto]">
                 <div>
                     <label htmlFor="sync-account" className={`${paperEyebrow} mb-1.5 block`}>Account</label>
@@ -258,11 +331,11 @@ export default function SyncIntegrityPanel({ accounts }) {
                 </div>
                 <div>
                     <label htmlFor="sync-from" className={`${paperEyebrow} mb-1.5 block`}>From</label>
-                    <input id="sync-from" type="date" value={fromDate} max={toDate} onChange={(e) => setFromDate(e.target.value)} className={paperField} />
+                    <input id="sync-from" type="date" value={fromDate} max={toDate} onChange={(e) => { setFromDate(e.target.value); setRangeLabel('Custom') }} className={paperField} />
                 </div>
                 <div>
                     <label htmlFor="sync-to" className={`${paperEyebrow} mb-1.5 block`}>To</label>
-                    <input id="sync-to" type="date" value={toDate} min={fromDate} onChange={(e) => setToDate(e.target.value)} className={paperField} />
+                    <input id="sync-to" type="date" value={toDate} min={fromDate} onChange={(e) => { setToDate(e.target.value); setRangeLabel('Custom') }} className={paperField} />
                 </div>
                 <button type="submit" disabled={checking} className={paperBtnPrimary}>
                     <ShieldCheck className="h-4 w-4" aria-hidden="true" />
@@ -292,8 +365,54 @@ export default function SyncIntegrityPanel({ accounts }) {
                 </Findings>
             ) : null}
             {results.length > 0 ? (
-                <div className={`mt-4 border-t border-[var(--paper-line)] ${paperDivider}`}>
-                    {results.map((item) => <AccountResult key={item.id} {...item} />)}
+                <div className="mt-4 border-t border-[var(--paper-line)] pt-2">
+                    <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-medium uppercase tracking-[0.12em] text-[var(--paper-muted)]">Results</p>
+                        <button
+                            type="button"
+                            onClick={() => setResults([])}
+                            className="inline-flex min-h-10 min-w-10 cursor-pointer items-center justify-center rounded-md text-[var(--paper-muted)] hover:bg-[var(--paper-canvas)] hover:text-[var(--paper-ink)]"
+                            aria-label="Dismiss sync check results"
+                        >
+                            <X className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                    </div>
+                    <div className={paperDivider}>
+                        {results.map((item) => <AccountResult key={item.id} {...item} />)}
+                    </div>
+                </div>
+            ) : null}
+        </>
+    )
+
+    if (!collapsible) {
+        return (
+            <PaperCard className="p-5 sm:p-6">
+                <h2 className={paperEyebrow}>Sync integrity</h2>
+                {body}
+            </PaperCard>
+        )
+    }
+
+    return (
+        <PaperCard className="p-5 sm:p-6">
+            <button
+                type="button"
+                id={`${panelId}-trigger`}
+                aria-expanded={expanded}
+                aria-controls={`${panelId}-body`}
+                onClick={() => setExpanded(!expanded)}
+                className="flex w-full cursor-pointer items-center justify-between gap-3 text-left"
+            >
+                <span>
+                    <span className={paperEyebrow}>Sync check</span>
+                    <span className="mt-1 block text-sm text-[var(--paper-muted)]">Read-only compare with Investec</span>
+                </span>
+                <ChevronDown className={`h-5 w-5 shrink-0 text-[var(--paper-muted)] transition-transform ${expanded ? 'rotate-180' : ''}`} aria-hidden="true" />
+            </button>
+            {expanded ? (
+                <div id={`${panelId}-body`} role="region" aria-labelledby={`${panelId}-trigger`} className="mt-4">
+                    {body}
                 </div>
             ) : null}
         </PaperCard>
